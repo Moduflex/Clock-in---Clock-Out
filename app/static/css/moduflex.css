@@ -551,7 +551,14 @@ body.mf-kiosk {
     padding: 1.1rem;
     display: flex;
     flex-direction: column;
+    /* "safe": if a four-line result (name, action, countdown, hint) is ever
+       taller than the room left above the keys, it overflows off the bottom
+       instead of equally off both ends. Plain centring cut the top off the
+       person's name; this way the least important line, the hint, goes first.
+       The plain value is the fallback for a browser without "safe". */
     justify-content: center;
+    justify-content: safe center;
+    overflow: hidden;
     text-align: center;
     min-height: 8rem;
 }
@@ -632,7 +639,8 @@ body.mf-kiosk {
     background: #922019;
 }
 
-.mf-cancel-btn[hidden] {
+/* Covers Scan as well as Cancel: the two swap places during a countdown. */
+.mf-scan-btn[hidden] {
     display: none;
 }
 
@@ -812,6 +820,29 @@ input.mf-keypad-input:focus {
 
     .mf-kiosk-result {
         min-height: 6rem;
+        padding: 0.65rem 0.8rem;
+    }
+
+    /* The four result lines, packed a little tighter so they fit the height a
+       1280x720 screen leaves above the keys. */
+    .mf-result-name {
+        font-size: 1.8rem;
+        line-height: 1.05;
+    }
+
+    .mf-result-action {
+        font-size: 1.25rem;
+        margin-top: 0.15rem;
+    }
+
+    .mf-result-time {
+        font-size: 2.3rem;
+        line-height: 1;
+        margin-top: 0.15rem;
+    }
+
+    .mf-result-detail {
+        margin-top: 0.2rem;
     }
 
     .mf-scan-btn {
@@ -842,17 +873,38 @@ input.mf-keypad-input:focus {
         gap: 0.7rem;
     }
 
+    /* Too short for four lines above the keys, so the result goes to three:
+       the name, then "Clocking OUT 1" (or "Clocked IN 07:31") on one line, and
+       the hint is dropped - during a countdown the red Cancel button sits
+       directly underneath, which says the same thing. */
     .mf-kiosk-result {
         min-height: 5rem;
-        padding: 0.7rem;
+        padding: 0.5rem 0.7rem;
+        flex-flow: row wrap;
+        justify-content: center;
+        align-content: center;
+        align-content: safe center;
+        align-items: baseline;
+        column-gap: 0.6rem;
     }
 
     .mf-result-name {
-        font-size: 1.6rem;
+        flex-basis: 100%;
+        font-size: 1.5rem;
+    }
+
+    .mf-result-action,
+    .mf-result-time {
+        margin-top: 0.1rem;
     }
 
     .mf-result-time {
-        font-size: 2rem;
+        font-size: 1.9rem;
+    }
+
+    .mf-result-time:empty,
+    .mf-result-detail {
+        display: none;
     }
 
     .mf-scan-btn {

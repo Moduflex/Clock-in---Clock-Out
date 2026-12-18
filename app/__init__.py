@@ -26,6 +26,10 @@ def create_app(config: Config | str | None = None) -> Flask:
     _configure_logging(app)
     _trust_proxy_headers(app)
     _warn_on_weak_secrets(app)
+    if not app.config.get("TESTING"):
+        from .config import describe_database
+
+        app.logger.info("Using the %s.", describe_database(app.config["SQLALCHEMY_DATABASE_URI"]))
 
     db.init_app(app)
     csrf.init_app(app)
@@ -36,18 +40,37 @@ def create_app(config: Config | str | None = None) -> Flask:
 
     @login_manager.user_loader
     def load_admin(user_id: str):
+        """Turn the id in a session or remember cookie back into an admin.
+
+        Runs on every request, which is what lets a password reset on the
+        Administrators page take effect at once: a session or cookie issued
+        under the old password carries the old token, comes back as nobody, and
+        is sent to the login page. A bare id with no token - a cookie from
+        before tokens existed - is refused the same way, so upgrading signs
+        everyone out once.
+
+        A disabled account is refused here too. Flask-Login would already treat
+        it as signed out (its UserMixin reports is_authenticated from
+        is_active), but that is a library detail not worth resting on.
+        """
+        raw_id, _, token = (user_id or "").partition(":")
         try:
-            return db.session.get(AdminUser, int(user_id))
+            user = db.session.get(AdminUser, int(raw_id))
         except (TypeError, ValueError):
             return None
+        if user is None or not user.is_active or not user.session_token_matches(token):
+            return None
+        return user
 
     from .blueprints.admin import bp as admin_bp
+    from .blueprints.administrators import bp as administrators_bp
     from .blueprints.auth import bp as auth_bp
     from .blueprints.kiosk import bp as kiosk_bp
 
     app.register_blueprint(kiosk_bp)
     app.register_blueprint(auth_bp)
     app.register_blueprint(admin_bp)
+    app.register_blueprint(administrators_bp)
 
     _register_error_handlers(app)
     _register_template_helpers(app)
@@ -152,8 +175,14 @@ def _warn_on_weak_secrets(app: Flask) -> None:
             app.logger.warning("SECRET_KEY is a placeholder - set a real one in .env")
         if weak_kiosk:
             app.logger.warning("KIOSK_TOKEN is a placeholder - set a real one in .env")
+        if not (app.config.get("PAYROLL_KEY") or "").strip():
+            app.logger.info(
+                "PAYROLL_KEY is not set, so pay rates use a key derived from "
+                "SECRET_KEY. Fine for testing; production refuses to start like this."
+            )
         if (
-            app.config.get("MYSQL_HOST") not in {"localhost", "127.0.0.1", "::1"}
+            app.config["SQLALCHEMY_DATABASE_URI"].startswith("mysql")
+            and app.config.get("MYSQL_HOST") not in {"localhost", "127.0.0.1", "::1"}
             and app.config.get("MYSQL_SSL_MODE_EFFECTIVE") == "disabled"
         ):
             app.logger.warning(
@@ -176,7 +205,35 @@ def _warn_on_weak_secrets(app: Flask) -> None:
         )
 
     _check_database_encryption(app)
+    _check_payroll_key(app)
     _warn_on_unverifiable_database_cert(app)
+
+
+#: How to make a PAYROLL_KEY. The development app, because the production one
+#: refuses to start until the key exists.
+PAYROLL_KEY_HOWTO = "python -m flask --app run payroll-key"
+
+
+def _check_payroll_key(app: Flask) -> None:
+    """Refuse to start in production without a valid PAYROLL_KEY.
+
+    Without one, pay rates are encrypted with a key derived from SECRET_KEY, so
+    changing SECRET_KEY - the first thing to do after a suspected leak - would
+    quietly blank every stored rate. A key of its own, backed up on its own, is
+    the only arrangement that survives that. Checked at start-up rather than
+    when somebody first opens a pay rate, so a mistyped key stops a deployment
+    instead of breaking the employee pages afterwards.
+    """
+    from .services.payrates import get_cipher
+
+    if not (app.config.get("PAYROLL_KEY") or "").strip():
+        raise RuntimeError(
+            "Refusing to start in production without PAYROLL_KEY, the key that "
+            f"encrypts pay rates. Make one with '{PAYROLL_KEY_HOWTO}', set it as "
+            "PAYROLL_KEY wherever the live app runs, and keep a copy somewhere "
+            "safe: without it, stored rates cannot be read."
+        )
+    get_cipher(app)  # raises if the key is not a valid Fernet key
 
 
 def _check_database_encryption(app: Flask) -> None:
@@ -390,13 +447,15 @@ def _register_cli(app: Flask) -> None:
         """Generate a key for the encrypted pay-rate columns."""
         from .services.payrates import generate_key
 
-        click.echo("Paste this into .env, then restart:")
+        click.echo("Set this wherever the live app runs (on DigitalOcean App Platform,")
+        click.echo("as an encrypted environment variable on the app):")
         click.echo("")
         click.echo(f"PAYROLL_KEY={generate_key()}")
         click.echo("")
         click.echo(
-            "Keep it with your other secrets and back it up separately from "
-            "the database. Without it, stored pay rates cannot be read back."
+            "Save a copy in a password manager, separately from the database. "
+            "Without it, stored pay rates cannot be read back. Run this once: "
+            "a new key makes rates saved under the old one unreadable."
         )
 
     @app.cli.command("rebuild-index")

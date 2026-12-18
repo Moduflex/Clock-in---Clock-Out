@@ -45,13 +45,14 @@ from __future__ import annotations
 import datetime as dt
 import io
 from dataclasses import dataclass
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
 from ..extensions import db
 from ..models import PAY_FOUR_WEEKLY, PAY_SALARY, Employee, visible_employee_clause
 from .payrates import OVERTIME_MULTIPLIER
-from .timesheet import EmployeeTotal
+from .timesheet import EmployeeTotal, active_or_clocked, local_range_bounds
 
 # --- the layout, one entry per column -------------------------------------
 # Kept as data so the sheet's shape is readable in one place and a change to
@@ -182,6 +183,31 @@ def period_bounds(
     return payroll_period(start, anchor, periods_per_year), start, end
 
 
+def last_completed_period(
+    today: dt.date, anchor: dt.date, periods_per_year: int = 13
+) -> tuple[int, dt.date, dt.date]:
+    """The most recent four-weekly period that has fully ended.
+
+    This is what a wage run made today pays. It is fixed to the payroll
+    periods counted from *anchor* - not "the four weeks before last Sunday",
+    which slid with the day it was run, so a run made a week late covered the
+    wrong 28 days under the wrong period number.
+    """
+    _, current_start, _ = period_bounds(today, anchor, periods_per_year)
+    return period_bounds(current_start - dt.timedelta(days=1), anchor, periods_per_year)
+
+
+def anchor_out_of_date(today: dt.date, anchor: dt.date, periods_per_year: int = 13) -> bool:
+    """True once *today* is past the payroll year that began at *anchor*.
+
+    Thirteen 28-day periods are 364 days, so the numbering wraps a day or two
+    earlier every year than a payroll bureau that restarts period 1 each April.
+    PAYROLL_PERIOD_1_START needs setting to the new year's period 1 when that
+    happens, and the dashboard says so rather than letting the labels drift.
+    """
+    return (today - anchor).days >= periods_per_year * PERIOD_DAYS
+
+
 def _short(day: dt.date) -> str:
     return day.strftime("%d/%m/%y")
 
@@ -191,8 +217,24 @@ def period_label(start: dt.date, end: dt.date) -> str:
     return f"{_short(start)} - {_short(end)}"
 
 
+def _still_owed(start: dt.date | None, end: dt.date | None, tz: ZoneInfo | None):
+    """Active staff, plus - given a period - leavers who clocked during it.
+
+    Without a period only active staff can be named; with one, a leaver's last
+    weeks stay on the sheet. See :func:`timesheet.active_or_clocked`.
+    """
+    if start is None or end is None or tz is None:
+        return Employee.is_active.is_(True)
+    return active_or_clocked(*local_range_bounds(start, end, tz))
+
+
 def sheet_employees(
-    *, employee_id: int | None = None, department: str | None = None
+    *,
+    employee_id: int | None = None,
+    department: str | None = None,
+    start: dt.date | None = None,
+    end: dt.date | None = None,
+    tz: ZoneInfo | None = None,
 ) -> list[Employee]:
     """Everyone who belongs on the sheet, in the order the office keeps them.
 
@@ -200,6 +242,10 @@ def sheet_employees(
     nothing in the period: payroll still has to put their holiday or sick days
     somewhere, and a name silently missing from a wage sheet is how somebody
     ends up unpaid.
+
+    Pass the period (*start*, *end*, *tz*) whenever there is one. A leaver who
+    clocked during it then appears too, even though they are no longer active:
+    they are usually made inactive before their final weeks are paid.
 
     Salaried staff are the one deliberate exception. They are paid a fixed
     amount whatever they clock, so a row of hours and rates for them would be a
@@ -212,7 +258,7 @@ def sheet_employees(
     stmt = (
         select(Employee)
         .where(
-            Employee.is_active.is_(True),
+            _still_owed(start, end, tz),
             Employee.pay_basis == PAY_FOUR_WEEKLY,
             visible_employee_clause(),
         )
@@ -226,9 +272,14 @@ def sheet_employees(
 
 
 def excluded_salaried(
-    *, employee_id: int | None = None, department: str | None = None
+    *,
+    employee_id: int | None = None,
+    department: str | None = None,
+    start: dt.date | None = None,
+    end: dt.date | None = None,
+    tz: ZoneInfo | None = None,
 ) -> list[Employee]:
-    """Active salaried staff left off the sheet, for the same filters.
+    """Salaried staff left off the sheet, for the same filters and period.
 
     Exists so the omission can be shown to whoever downloads the sheet. An
     exclusion nobody is told about is indistinguishable from a bug.
@@ -236,7 +287,7 @@ def excluded_salaried(
     stmt = (
         select(Employee)
         .where(
-            Employee.is_active.is_(True),
+            _still_owed(start, end, tz),
             Employee.pay_basis == PAY_SALARY,
             visible_employee_clause(),
         )
@@ -414,8 +465,16 @@ def build_master_workbook(
 
         # Only written when there is something wrong, so the column stays free
         # for whoever is checking the sheet to write on.
+        notes = []
+        if not employee.is_active:
+            # A leaver on the sheet because they clocked this period. No leaving
+            # date is held, and the last clocking is not necessarily it (holiday
+            # is often taken at the end), so ask for it rather than guess at AC.
+            notes.append("Marked inactive: add leaving date")
         if total and total.issue_details:
-            sheet[f"AD{row}"] = "; ".join(total.issue_details)
+            notes.extend(total.issue_details)
+        if notes:
+            sheet[f"AD{row}"] = "; ".join(notes)
 
     return workbook
 

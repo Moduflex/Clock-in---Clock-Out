@@ -598,17 +598,34 @@ def test_timesheets_default_to_whole_monday_to_sunday_weeks(logged_in, db):
     assert dt.date.fromisoformat(found["end"]).weekday() == 6  # Sunday
 
 
-def test_timesheets_offer_a_four_week_pay_button(logged_in, db):
-    """The button links to the four whole weeks up to last Sunday."""
-    from app.services.timesheet import pay_range, week_start
+def test_timesheets_offer_the_last_pay_period(logged_in, db, app):
+    """The button links to the last payroll period that has ended, by the anchor."""
+    from app.services.payroll_sheet import last_completed_period
+    from app.services.timesheet import get_timezone
 
     make_employee(db)
     response = logged_in.get("/admin/timesheets")
     body = response.data.decode("utf-8")
-    start, end = pay_range(dt.date.today())
-    assert "4 weeks pay" in body
+    today = dt.datetime.now(get_timezone(app.config["TIMEZONE"])).date()
+    number, start, end = last_completed_period(
+        today,
+        dt.date.fromisoformat(app.config["PAYROLL_PERIOD_1_START"]),
+        app.config["PAYROLL_PERIODS_PER_YEAR"],
+    )
+    assert "Last pay period" in body
+    assert f"is period {number}:" in body
     assert f"start={start.isoformat()}&amp;end={end.isoformat()}" in body
-    assert end == week_start(dt.date.today()) - dt.timedelta(days=1)  # last Sunday
+
+
+def test_a_range_that_is_not_a_pay_period_warns_about_the_label(logged_in, db):
+    make_employee(db)
+    # Period 1 runs 30/03-26/04/2026; this range starts a week into it.
+    response = logged_in.get("/admin/timesheets?start=2026-04-06&end=2026-05-03")
+    assert b"This range is not a payroll period" in response.data
+    assert b"period 1 (30/03/2026" in response.data
+
+    aligned = logged_in.get("/admin/timesheets?start=2026-03-30&end=2026-04-26")
+    assert b"This range is not a payroll period" not in aligned.data
 
 
 def test_part_week_range_warns_about_the_overtime_figure(logged_in, db):

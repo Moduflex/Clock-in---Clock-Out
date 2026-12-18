@@ -334,17 +334,30 @@ def test_production_refuses_plaintext_to_a_remote_database(monkeypatch):
         create_app(settings)
 
 
-def test_production_starts_when_the_link_is_encrypted():
-    from app import create_app
+def _production(**overrides):
+    """Production settings that pass every start-up check unless overridden.
+
+    PAYROLL_KEY is set explicitly so the result never depends on what happens
+    to be in the developer's own .env.
+    """
     from app.config import ProductionConfig
+    from app.services.payrates import generate_key
 
     settings = ProductionConfig()
     settings.SECRET_KEY = "a-real-secret-key-for-this-test"
     settings.KIOSK_TOKEN = "a-real-kiosk-token"
+    settings.PAYROLL_KEY = generate_key()
     settings.MYSQL_HOST = "db.example.com"
     settings.MYSQL_SSL_MODE = "verify-identity"
+    for name, value in overrides.items():
+        setattr(settings, name, value)
+    return settings
 
-    app = create_app(settings)
+
+def test_production_starts_when_the_link_is_encrypted():
+    from app import create_app
+
+    app = create_app(_production())
     assert app.config["MYSQL_SSL_MODE_EFFECTIVE"] == "verify-identity"
     # Cookies must be secure-only in production.
     assert app.config["SESSION_COOKIE_SECURE"] is True
@@ -361,3 +374,48 @@ def test_production_refuses_a_placeholder_secret():
 
     with pytest.raises(RuntimeError, match="SECRET_KEY"):
         create_app(settings)
+
+
+# --- PAYROLL_KEY ----------------------------------------------------------------
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_production_refuses_to_start_without_a_payroll_key(blank):
+    """A derived key would blank every pay rate the day SECRET_KEY is changed."""
+    from app import create_app
+
+    with pytest.raises(RuntimeError, match="without PAYROLL_KEY") as refused:
+        create_app(_production(PAYROLL_KEY=blank))
+    # The message says how to make one, with a command that can actually run.
+    assert "python -m flask --app run payroll-key" in str(refused.value)
+
+
+def test_production_refuses_a_mistyped_payroll_key():
+    """Caught at start-up, not when somebody first opens an employee's pay."""
+    from app import create_app
+
+    good = _production().PAYROLL_KEY
+    with pytest.raises(RuntimeError, match="not a valid key"):
+        create_app(_production(PAYROLL_KEY=good[:-6]))  # cut short when pasted
+
+
+def test_the_key_command_works_before_any_key_exists(monkeypatch):
+    """The how-to names the development app because production would refuse."""
+    from cryptography.fernet import Fernet
+
+    from app import create_app
+    from app.config import DevelopmentConfig
+
+    monkeypatch.setenv("DEV_DATABASE_URI", "sqlite+pysqlite:///:memory:")
+    settings = DevelopmentConfig()
+    settings.PAYROLL_KEY = ""
+
+    app = create_app(settings)
+    result = app.test_cli_runner().invoke(args=["payroll-key"])
+    assert result.exit_code == 0, result.output
+
+    line = next(ln for ln in result.output.splitlines() if ln.startswith("PAYROLL_KEY="))
+    key = line.removeprefix("PAYROLL_KEY=")
+    assert len(key) == 44 and key.endswith("=")
+    Fernet(key.encode("ascii"))  # a key production will accept
+
+    # ...and a production app given that key starts.
+    assert create_app(_production(PAYROLL_KEY=key)).config["PAYROLL_KEY"] == key

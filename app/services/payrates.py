@@ -85,8 +85,8 @@ def get_cipher(app=None):
             cipher = Fernet(configured.encode("ascii"))
         except (ValueError, TypeError) as exc:
             raise RuntimeError(
-                "PAYROLL_KEY is not a valid Fernet key. Generate one with "
-                "'flask payroll-key' and paste it into .env."
+                "PAYROLL_KEY is not a valid key: it should be 44 characters ending "
+                "in '='. Make one with 'python -m flask --app run payroll-key'."
             ) from exc
     else:
         cipher = Fernet(_derive_from_secret(app.config["SECRET_KEY"]))

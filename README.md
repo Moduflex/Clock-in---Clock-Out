@@ -84,6 +84,12 @@ no GPU, and nothing to install beyond `pip install -r requirements.txt`.
 - Manual entry and voiding for corrections — both fully audited.
 - Camera check: measures what your camera actually produces so the recognition
   thresholds can be set from real numbers rather than guesses.
+- Administrators: add office logins, reset passwords and disable accounts. There
+  are no access levels — every administrator sees everything, pay rates
+  included. Adding someone or setting a password asks for your own password
+  first; disabling someone or resetting their password signs them out
+  everywhere straight away. Accounts are disabled rather than deleted, so names
+  stay against the entries they made, and nobody can disable their own.
 
 ---
 
@@ -230,10 +236,11 @@ With the real reader:
    Set `FINGERPRINT_MATCH_THRESHOLD` comfortably between the two numbers it
    reports. If the same finger does not score clearly higher than a different
    one, do not go live - matching is not reliable yet.
-3. Enrol each person (three presses by default):
+3. Enrol each person (three presses by default). `--live` stores the samples in
+   the live database; without it they go into the test database:
 
    ```bash
-   python scripts/usb_fingerprint.py --enrol E001 --position 2
+   python scripts/usb_fingerprint.py --live --enrol E001 --position 2
    ```
 
 4. Run the kiosk loop:
@@ -472,10 +479,16 @@ connection.
 
 ## The payroll master sheet
 
-Press **4 weeks pay** first: it sets the range to the four whole Monday&ndash;Sunday
-weeks ending last Sunday. The week in progress is never paid until it has
-finished, so counting back from today the period spans five calendar weeks and
-the current one is not in it.
+Press **Last pay period** first. It sets the range to the most recent four-weekly
+payroll period that has ended, counted in 28-day periods from
+`PAYROLL_PERIOD_1_START`. It covers the same 28 days whether the wage run is made
+on time or a week late. A range that is not a payroll period gets a warning,
+because the sheet would carry a period number that does not match its dates.
+
+Thirteen 28-day periods make 364 days, so the period numbering drifts a day or
+two each year against a payroll bureau that restarts period 1 every April. Once
+`PAYROLL_PERIOD_1_START` is more than a payroll year old, the dashboard says so.
+Set it to the new year's period 1.
 
 **Timesheets &rarr; Payroll master sheet (Excel)** produces the four-weekly wage
 sheet in the layout the office already sends to payroll &mdash; the same columns,
@@ -508,6 +521,11 @@ Points worth knowing:
   somewhere, and a name silently missing from a wage sheet is how somebody ends
   up unpaid. To drop somebody from the sheet, untick Active on their record;
   their history is kept either way.
+- **A leaver stays on until their last clocking is paid.** Unticking Active on
+  somebody's last day does not take their final weeks off the sheet: anyone who
+  clocked during the period appears, active or not, with "Marked inactive: add
+  leaving date" in Notes. The Timesheets page shows them with an **Inactive**
+  badge. From the next period on, with no clockings in it, they drop off.
 - **Salaried staff are the one deliberate exception.** They are paid a fixed
   amount whatever they clock, so a row of hours and rates for them would be a
   wage this system has no business working out. The Timesheets page names who
@@ -546,18 +564,31 @@ one of them can be hashed and compared in well under a second. Hashing would
 destroy the feature and buy nothing. Encryption gives the property actually
 wanted: unreadable in the database, readable by the application.
 
-Generate a key before going live:
+**The live server will not start without `PAYROLL_KEY`.** Generate one, once:
 
 ```bash
-flask --app wsgi payroll-key      # prints a line to paste into .env
+python -m flask --app run payroll-key    # prints PAYROLL_KEY=... (44 characters)
 ```
 
-Leave `PAYROLL_KEY` blank and one is derived from `SECRET_KEY` so a fresh install
-works out of the box &mdash; but rotating `SECRET_KEY` then makes every stored rate
-unreadable. Set a real one in production, keep it with your other secrets, and
-**back it up separately from the database**: without it the rates cannot be
-recovered. If the key ever does change, the rate simply shows as blank rather
-than taking the page down.
+That uses the development app on purpose: the production one (`--app wsgi`)
+refuses to start until the key exists. Then:
+
+1. Set it where the live app runs. On DigitalOcean App Platform: the app's
+   **Settings** &rarr; **App-Level Environment Variables** &rarr; **Edit**, add
+   `PAYROLL_KEY` with the value, tick **Encrypt**, and save. Saving redeploys.
+2. Save a copy in a password manager, **separately from the database backups**.
+   Without it the rates cannot be recovered.
+3. Never change it once rates are entered. Rates saved under one key cannot be
+   read with another (they show blank rather than taking the page down).
+
+Add it **before** deploying a version that requires it, or that deploy will
+fail to start. The current code already uses the key if it is set, so adding
+it early is safe.
+
+A blank `PAYROLL_KEY` is allowed only outside production: the test database
+derives a key from `SECRET_KEY` so it works out of the box. Production refuses
+that because changing `SECRET_KEY`, the first thing to do after a suspected
+leak, would then quietly blank every stored rate.
 
 ### Importing the staff list
 
@@ -568,6 +599,9 @@ python scripts/import_staff.py --dry-run     # show what would change
 python scripts/import_staff.py               # write it
 python scripts/import_staff.py --file Format.xlsx    # read from the workbook
 ```
+
+These write to the test database. Add `--live` for the real staff list. See
+"The test database and the live one".
 
 Everyone is created on the **default shift and default standard week** (07:30&ndash;16:00
 and 40 hours out of the box) by leaving both keys NULL, so changing either
@@ -635,16 +669,25 @@ FLUSH PRIVILEGES;
 Then create the tables and your first administrator:
 
 ```bash
-python scripts/init_db.py --admin office
+python scripts/init_db.py --live --admin office
 ```
 
-`scripts/init_db.py --create-database --root-user root` will also issue the
+That first login is the only one that needs the command line. Sign in with it
+and add everybody else from **Administrators** in the office pages, which is
+also where passwords are reset and leavers disabled. (`--admin` never changes an
+account that already exists, so it cannot reset a forgotten password; if every
+administrator is locked out, `flask --app wsgi create-admin` adds a new one to
+the live database.)
+
+`scripts/init_db.py --live --create-database --root-user root` will also issue the
 `CREATE DATABASE` for you if you would rather not do it by hand. The script
 never drops anything, so it is safe to re-run.
 
 **Upgrading an existing installation** is the same command: re-running
-`scripts/init_db.py` adds any missing tables and columns and seeds the 40-hour
-and 32-hour standard weeks. **Run it every time you deploy new code.** It is not
+`scripts/init_db.py --live` adds any missing tables and columns to the live
+database and seeds the 40-hour and 32-hour standard weeks. (Without `--live` it
+upgrades only the test database on your PC; see below.) **Run it every time you
+deploy new code.** It is not
 optional: `create_all()` adds missing *tables* but never missing *columns*, so a
 database that predates a column keeps working until something selects it, and
 then every page using it returns a bare 500 with nothing on screen to say why.
@@ -674,6 +717,39 @@ Sign in at `/login`, add an employee, enrol their face, then open `/` on the
 kiosk machine.
 
 `schema.sql` holds the MySQL DDL if a DBA wants to review or apply it directly.
+
+### The test database and the live one
+
+The MySQL settings in `.env` are the **live** database. Only two things use them:
+the production server (`python wsgi.py`, or `flask --app wsgi ...`), and an
+office script given `--live`.
+
+Everything else uses a **test database**, a SQLite file at `instance/dev.sqlite3`
+that is created on first use: `python run.py`, and every script in `scripts/`
+without `--live`. Trying something out at a desk therefore never writes test
+clockings into real timesheets. Each script prints which database it is using
+before it does anything. Set `DEV_DATABASE_URI` to keep the test copy somewhere
+else.
+
+```bash
+python scripts/init_db.py                 # set up the test database
+python scripts/import_staff.py            # staff list into the test database
+python scripts/seed_demo_data.py          # demo clockings to try timesheets on
+python -m flask --app run create-admin    # a login for the test copy
+
+python scripts/init_db.py --live          # the live database: after every deploy
+python -m flask --app wsgi check-schema   # check the live schema
+```
+
+`--live` uses the production settings, so it refuses to run while `SECRET_KEY`
+or `KIOSK_TOKEN` in `.env` is still a placeholder, or `PAYROLL_KEY` is blank.
+That is deliberate: a script that writes pay rates with the wrong key makes them
+unreadable to the server. On DigitalOcean App Platform the real settings live in the app, not in
+`.env`, so run live scripts from the app's **Console** tab.
+
+**The live server must start with `python wsgi.py`.** Started with `run.py`, it
+would quietly use a SQLite file inside the container, and every clocking would
+be lost at the next deploy.
 
 ### If the app runs behind a load balancer
 
@@ -818,49 +894,61 @@ somebody arrives          recognised                countdown ends
 Clocked in? The next time the kiosk sees you, it clocks you out. Clocked out? It
 clocks you in. Nothing to press, no direction to choose.
 
-Nothing is ever refused. There is no minimum interval, no "already clocked in"
-message, and no requirement to walk away first. **Any recognised face is clocked,
-including the same face again**, to the opposite of its current state:
+Two rules sit on top of the toggle, on every kiosk path (hands-free, the buttons,
+the keypad and fingerprints):
+
+- **No clock-out within `KIOSK_MIN_CLOCK_OUT_SECONDS` (10) of a clock-in.** The
+  screen says "Already clocked in" instead, and no clock-out countdown starts.
+  Without it, somebody still standing at the kiosk a few seconds after clocking
+  in was clocked straight back out.
+- **No second clock-in while already clocked in.** A double press would
+  otherwise be paid as a second day.
+
+- **Nothing more happens while you stay in front of the camera.** Once the kiosk
+  has clocked you, it ignores you until you step out of view, however long you
+  stand there: the screen says "All set - step away from the camera". The next
+  time it sees you after that, it clocks you the other way.
 
 ```
         face detected  ─────▶  "Clocking IN 2..."  ─────▶  clocked IN
                                                                 │
-        still there    ─────▶  "Clocking OUT 2..." ─────▶  clocked OUT
+        still there    ─────▶  "All set - step away from the camera"
+                                (nothing is recorded, however long)
                                                                 │
-        still there    ─────▶  "Clocking IN 2..."  ─────▶  clocked IN
+        steps away, comes back ─▶  "Clocking OUT 2..." ─────▶  clocked OUT
 ```
+
+Office manual entries are corrections and skip all three rules. The buttons
+(Clock in / Clock out) and the keypad still work while you are held: they are
+deliberate choices.
+
+**A forgotten clock-out does not flip the toggle.** A clock-in older than
+`MAX_SHIFT_HOURS` (16), or from an earlier day on a shift that does not run
+overnight, counts as a forgotten clock-out. The next scan is then a clock-IN,
+and the timesheet flags the forgotten one. Previously Tuesday's arrival was
+recorded as a departure, and the whole week ran backwards into 15-hour overnight
+"shifts".
 
 The result panel never holds the kiosk up: scanning continues underneath it, and a
 new recognition simply overwrites what is on screen.
 
-**This puts all the weight on the countdown.** A person who stays in front of the
-camera is clocked roughly every three seconds, and the only thing between a passing
-glance and a recorded entry is `AUTO_CONFIRM_SECONDS` and the Cancel button. That
-is a deliberate choice for a kiosk in a doorway people walk up to and leave. If
-yours is somewhere people loiter — facing a desk, or a walkway — set
-`AUTO_REQUIRE_DEPARTURE=true` and the old behaviour returns: a person must leave
-the camera's view before they can be clocked again, held **per person** so a queue
-still moves.
+**Waiting for you to step away is always on.** It used to be optional
+(`AUTO_REQUIRE_DEPARTURE`, off by default), and off meant that anybody still at
+the kiosk ten seconds after clocking in was shown "Clocking OUT 1" and clocked
+straight back out. The setting has gone; an old `.env` line for it is ignored.
+
+It is held **per person**, so a queue still moves: the next person is served
+straight away, and the one before them stays held if they are still standing
+there. Pressing **Cancel** holds you the same way, so the countdown you cancelled
+does not start again a moment later.
 
 Replayed or double-submitted confirmations are handled separately, by making each
 confirmation token **single use**. That was previously the minimum interval's job,
 and it was the wrong tool: it blocked genuine clocking as well as replays.
 
-Two settings control it:
-
-- `AUTO_REQUIRE_DEPARTURE` (default `true`) — the rule above.
-- `AUTO_DEPARTURE_MS` (default 900) — how long the scene must read empty to count
-  as having left. Long enough to ignore somebody shifting their weight.
-
-Because the departure check is now the *only* throttle, it matters that it cannot
-get stuck — hence the three independent re-arm signals below. Do not set
-`AUTO_REQUIRE_DEPARTURE=false` while hands-free is on: with no throttle at all,
-somebody standing in front of the camera would be clocked every few seconds.
-
-#### When departure gating is switched on
-
-Everything in this subsection applies only with `AUTO_REQUIRE_DEPARTURE=true`. With
-the default (off) there is nothing to re-arm — a recognised face is always clocked.
+`AUTO_DEPARTURE_MS` (default 900) is how long the scene must read empty to count
+as having left: long enough to ignore somebody shifting their weight. It matters
+that being held can never get stuck, hence the independent release signals below.
 
 #### Three ways to re-arm, because one is not enough
 
@@ -881,15 +969,14 @@ on **any** of three signals:
 | Signal | Setting | Speed | Reliability |
 |---|---|---|---|
 | Presence check reports an empty scene | `AUTO_DEPARTURE_MS` | fastest (~1 s) | fragile |
-| **Server reports no face** (or a different person) | `AUTO_LATCHED_POLL_MS` | ~3 s | reliable |
-| Timeout | `AUTO_REARM_SECONDS` | slowest | always works |
+| **Server reports no face** | `AUTO_LATCHED_POLL_MS` | ~3 s | reliable |
+| Not recognised for a while | `AUTO_REARM_SECONDS` | slowest | always works |
 
 Any one of them is enough, so no single unreliable signal can wedge the kiosk. The
 test suite fails if the two reliable ones are both switched off.
 
-The "different person" case matters in its own right: at a shift change the scene
-never goes empty between two people, so waiting for that would leave the second
-person in the queue unable to clock.
+A different person is never held up by any of this: at a shift change the scene
+never goes empty between two people, so the next person is served straight away.
 
 #### And the reverse: somebody the presence check cannot see
 
@@ -901,18 +988,18 @@ presence check completely.
 
 #### If the camera never sees an empty scene
 
-Departure gating on its own fails closed. Point the kiosk at a desk you sit at, or
-a doorway that is never clear, and the scene never reads empty — so the kiosk
-clocks you once and then never again. That is a real trap, and it is why
-`AUTO_REARM_SECONDS` (default 30) exists: the kiosk re-arms after that long
-regardless, and the screen counts it down ("All set — step away from the camera
-(ready again in 12s)") so the wait is never a mystery.
+Point the kiosk at a doorway that is never clear, or a poster it keeps seeing,
+and the scene never reads empty, so somebody who has left through it would stay
+held for ever. `AUTO_REARM_SECONDS` (default 30) covers that: a held person who
+has gone **unrecognised** for that long counts as gone.
 
-Departure remains the fast path — walk away and it re-arms in about a second. The
-timer is only there so it can never get stuck. The trade-off runs the other way:
-somebody permanently in view is offered a clock every `AUTO_REARM_SECONDS`, with
-the countdown as the guard, so do not set it very low. `0` disables the fallback
-and relies on departure alone.
+It is counted from when the camera last recognised them, never from when they
+clocked. So somebody still standing in front of the camera is never released by
+it, however long they stay: they step away, then come back. (It used to count
+from the clock itself, which is how a person sitting in view was offered a
+clock-out every 30 seconds.) Departure remains the fast path: walk away and you
+are released in about a second. `0` disables the fallback and relies on
+departure alone.
 
 ### Why there is a countdown
 
@@ -1095,9 +1182,8 @@ anything.
 | `LIVENESS_REQUIRE_MOTION` | `true` | See the honest assessment below. |
 | `KIOSK_AUTO_MODE` | `true` | Hands-free clocking. `false` reverts to press-to-scan. |
 | `AUTO_CONFIRM_SECONDS` | `2` | Cancellable countdown before an automatic entry is written. `0` records instantly (not advised — it removes the only guard against being clocked out in passing). |
-| `AUTO_REQUIRE_DEPARTURE` | `false` | Off: any recognised face is clocked, the same face included. `true` requires the person to leave the view first (held per person, so a queue still moves) — use it where people loiter in front of the camera. |
 | `AUTO_DEPARTURE_MS` | `900` | How long the scene must read empty to count as having left. |
-| `AUTO_REARM_SECONDS` | `30` | Re-arm after this long even if the scene never reads empty. Stops the kiosk getting permanently stuck when the camera can always see somebody. `0` disables it. |
+| `AUTO_REARM_SECONDS` | `30` | Somebody held after clocking counts as gone once unrecognised for this long, for a scene that never reads empty. Counted from when they were last recognised, so a person still standing there stays held. `0` disables it. |
 | `AUTO_LATCHED_POLL_MS` | `1500` | How often to ask the server "is anybody still there?" while latched. The reliable re-arm signal. `0` disables it. |
 | `AUTO_IDLE_POLL_MS` | `4000` | Slow poll so somebody the presence check cannot see is still clocked. `0` disables it. |
 | `AUTO_PRESENCE_THRESHOLD` | `7.0` | How much the scene must change to count as somebody arriving. Raise if it wakes at shadows. |
@@ -1293,7 +1379,20 @@ Design decisions worth knowing:
 - **Unpaired entries are always flagged.** If somebody forgot to clock out on a
   shift that has already ended, the paid hours assume they left at the shift end
   and the row says so. Without a shift, or while the shift is still running,
-  the hours are left blank for a human to settle.
+  the hours are left blank for a human to settle. A clock-in and a clock-out
+  more than `MAX_SHIFT_HOURS` apart, or on different days of a daytime shift,
+  are never paired into one shift. A second clock-in during a shift already
+  running is a duplicate, and the first one stands.
+- **Hours are paid on the shift they were worked under.** Every clocking stores
+  the shift rules in force at that moment (times, break, pay past the end).
+  Moving somebody to another shift, or editing a shift's times, changes their
+  clockings from then on and never reprices hours already worked. Clockings
+  made before this was added use the employee's current shift.
+- **Paid time is measured in UTC**, so a night shift across the clock change is
+  paid the hours actually worked, not the wall-clock difference.
+- **The unpaid break comes off gradually.** Past `break_applies_after_minutes`,
+  only the time worked beyond it is deducted, up to the full break. Working
+  longer therefore never pays less: 6h15m is paid 6h00m, not 5h45m.
 - **Overtime is settled per Monday–Sunday week**, never on the reporting period
   as a whole. Fifty hours one week and thirty the next is ten hours of overtime,
   not none: overtime already worked is not repayable by working less later. It
@@ -1346,13 +1445,15 @@ mysqldump -u clocking -p clocking > clocking-backup.sql
 | Not picked up until you are close | Raise `CAPTURE_MAX_WIDTH` and `FACE_DETECT_MAX_SIDE` to 1280, then lower `FACE_MIN_PIXELS` towards 45. Check the camera is better than 720p. |
 | Live people rejected as photographs | The liveness gap is too short or the camera too noisy. Raise `AUTO_FRAME_GAP_MS`, or lower `LIVENESS_MIN_MOTION` (weakens photo protection). |
 | Clocked in but wanted to stay in | Press **Cancel** during the countdown. |
-| It keeps clocking me while I stand there | Expected with the default `AUTO_REQUIRE_DEPARTURE=false`. Set it to `true`, or lengthen `AUTO_CONFIRM_SECONDS` so there is more time to cancel. |
+| It keeps clocking me while I stand there | It should not any more: after clocking, you are held until you step out of view. If it still happens, the camera is losing you for `AUTO_REARM_SECONDS` at a time - open the kiosk with `?debug=1` and watch "held back". |
 | Result panel stays on screen | Fixed: the revert used to require a state the kiosk had already left. If you see it again, check the browser console for a JavaScript error. |
-| It clocked me twice | Check `AUTO_REQUIRE_DEPARTURE` is `true`. Departure is the only throttle; with it off, anybody in view is clocked repeatedly. |
+| It clocked me in and straight out | Not possible while you stay in view, nor within `KIOSK_MIN_CLOCK_OUT_SECONDS` of clocking in by any route. Stepping away and straight back does clock you out: that is the toggle. |
+| It clocked me out when I arrived | Only happens when yesterday's clock-in still looks open, for example on an overnight shift within `MAX_SHIFT_HOURS`. Check the employee's shift; a daytime shift never carries a clock-in over to the next day. |
+| Clocking works locally but nothing appears on the live site | `python run.py` uses the test database. See "The test database and the live one". |
 | A queue is slow at shift change | Each person still gets their own `AUTO_CONFIRM_SECONDS` countdown, which is the floor. Shorten it if the queue matters more than the chance to cancel. |
-| Screen says "step away from the camera" | Only appears with `AUTO_REQUIRE_DEPARTURE=true`: you have been clocked and must leave the view before clocking again. |
+| Screen says "step away from the camera" | You have been clocked (or pressed Cancel) and are still in view. Step out of view and back to clock again, or use the Clock in / Clock out buttons. |
 | Works walking in, unpredictable afterwards | The presence check is missing the departure. The server-side check (`AUTO_LATCHED_POLL_MS`) now covers this; confirm with `?debug=1` that "last re-arm" changes after somebody leaves. |
-| Clocks once, then never again | The camera can always see somebody, so the departure check never clears. It now frees itself after `AUTO_REARM_SECONDS`; open the kiosk with `?debug=1` to watch the presence score and latch state live. Move the camera so it sees an empty scene, or raise `AUTO_PRESENCE_THRESHOLD`. |
+| Clocks once, then never again | For the same person that is deliberate until they step away. If they did step away, the camera can always see something, so the departure check never clears; they are released after `AUTO_REARM_SECONDS` unrecognised. Open the kiosk with `?debug=1` to watch the presence score and who is held. Move the camera so it sees an empty scene, or raise `AUTO_PRESENCE_THRESHOLD`. |
 | Will not clock me out when I come back | The kiosk has not seen the doorway empty. Check **Camera check**: the presence score must drop below the threshold when nobody is there. Lower `AUTO_DEPARTURE_MS` or raise `AUTO_PRESENCE_THRESHOLD`. |
 | "Face recognition is not set up on this server" | Run `python scripts/fetch_models.py`. |
 | "Face not recognised" for a known employee | Re-enrol at the kiosk under kiosk lighting. Check Camera check readings; consider lowering `FACE_MATCH_THRESHOLD` slightly. |
@@ -1360,6 +1461,8 @@ mysqldump -u clocking -p clocking > clocking-backup.sql
 | "Live camera check failed" | Someone is very still, or the feed has frozen. Raise nothing yet: check the feed first, then consider lowering `LIVENESS_MIN_MOTION`. |
 | Refuses to start: "placeholder SECRET_KEY" | Set real secrets in `.env`. |
 | Refuses to start: "would cross the network unencrypted" | Remote database with TLS off. Set `MYSQL_SSL_MODE=verify-identity`. |
+| Refuses to start: "without PAYROLL_KEY" | Make one with `python -m flask --app run payroll-key` and set it where the live app runs. See *Pay rates are encrypted*. Do not make a new one if rates are already stored: find the original. |
+| Refuses to start: "PAYROLL_KEY is not a valid key" | It was mistyped or cut short when pasted: it is 44 characters ending in `=`. Paste it again from the password manager. |
 | `SSL: CERTIFICATE_VERIFY_FAILED` connecting to the database | Your provider uses its own CA. Set `MYSQL_SSL_CA` to its certificate, or fall back to `MYSQL_SSL_MODE=required`. |
 | `ZoneInfoNotFoundError` | `pip install tzdata` — Windows has no system timezone database. |
 

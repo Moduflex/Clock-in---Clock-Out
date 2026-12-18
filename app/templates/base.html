@@ -27,6 +27,8 @@
         {{ nav_link('admin.shifts', 'Shifts &amp; hours' | safe) }}
         {{ nav_link('admin.event_manual', 'Manual entry') }}
         {{ nav_link('admin.camera_check', 'Camera check') }}
+        <a href="{{ url_for('administrators.index') }}"
+           class="{{ 'is-active' if request.blueprint == 'administrators' else '' }}">Administrators</a>
         {{ nav_link('kiosk.index', 'Kiosk') }}
     </nav>
     <div class="mf-header-user">

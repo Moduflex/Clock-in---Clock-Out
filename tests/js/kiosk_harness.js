@@ -128,7 +128,7 @@ global.KIOSK_CONFIG = {
   frames: 3, autoMode: true, confirmSeconds: 2, pollMs: 600,
   presenceMs: 200, presenceThreshold: 7.0,
   autoFrames: 2, frameGapMs: 300, minIntervalSeconds: 10, captureMaxWidth: 960,
-  requireDeparture: true, departureMs: 900, rearmSeconds: 30, debug: true,
+  departureMs: 900, rearmSeconds: 30, debug: true,
   latchedPollMs: 1500, idlePollMs: 4000,
 };
 eval(fs.readFileSync(path.join(APP, "capture.js"), "utf8"));
@@ -174,12 +174,16 @@ const pendingIn = {
   check("countdown announces the name and direction",
         name() === "Sam Fletcher" && action().includes("Clocking IN"), `action="${action()}"`);
   check("Cancel is offered during the countdown", els["cancel-btn"].hidden === false);
+  check("Cancel takes the Scan button's place rather than adding a row",
+        els["scan-btn"].hidden === true);
   check("NOTHING is committed while the countdown runs", commits() === 0, `commits=${commits()}`);
 
   // 3. Let it finish -> exactly one commit.
   await advanceUntil("recorded", () => action().includes("Clocked IN"), 8000);
   check("countdown finishing commits exactly once", commits() === 1, `commits=${commits()}`);
   check("the recorded entry is shown", action().includes("Clocked IN"), `action="${action()}"`);
+  check("Scan is back once the countdown is over",
+        els["scan-btn"].hidden === false && els["cancel-btn"].hidden === true);
   const commitBody = calls.filter((c) => c.url.includes("commit")).pop().body;
   check("commit sends the signed token, not an employee id",
         commitBody.confirm_token === "signed.token" && commitBody.employee_id === undefined,
@@ -288,9 +292,10 @@ const pendingIn = {
   check("COMING BACK CLOCKS YOU OUT", cameBack && commits() === afterIn + 1,
         `commits=${commits()} action="${action()}"`);
 
-  // 9. THE FAILURE THAT WAS REPORTED: a camera that never sees an empty scene
-  //    (a kiosk facing a desk) left the kiosk latched for ever - it clocked once
-  //    and then nothing, with no explanation. The re-arm timer must rescue it.
+  // 9. THE FAILURE THAT WAS REPORTED: somebody still standing at the kiosk after
+  //    clocking IN was shown "Clocking OUT 1" and clocked straight back out. The
+  //    old 30-second re-arm released them while they stood there. Being
+  //    recognised must keep them held, however long they stay.
   scenePixel = 0;
   await advance(20000);
   calls.length = 0;
@@ -308,14 +313,32 @@ const pendingIn = {
     confirm_seconds: 2, direction: "out",
     employee: { id: 77, name: "Owen Pryce", first_name: "Owen" },
   };
-  // Never absent for a single tick; only the re-arm timeout can free it.
-  const freed = await advanceUntil("second", () => commits() === 2, 60000);
-  check("PERMANENTLY IN FRAME STILL CLOCKS AGAIN (re-arm timeout)",
-        freed && commits() === 2, `commits=${commits()}`);
-  check("the wait is explained on screen while latched",
-        /ready again in/i.test(els["kiosk-hint"].textContent) ||
-          action().includes("Clocked"),
+  await advance(90000);                       // three times the old re-arm
+  check("STAYING AT THE KIOSK AFTER CLOCKING IN NEVER OFFERS A CLOCK-OUT",
+        commits() === 1 && !action().includes("Clocking OUT"),
+        `commits=${commits()} action="${action()}"`);
+  check("the screen says what to do instead",
+        /step away/i.test(els["kiosk-hint"].textContent),
         `hint="${els["kiosk-hint"].textContent}"`);
+
+  // 9b. ...yet the kiosk can never get stuck. Owen leaves through a scene that
+  //     never empties - presence always reads "somebody there" and the server
+  //     sees only an unknown face - so neither departure signal fires. Going
+  //     unrecognised for AUTO_REARM_SECONDS releases him...
+  identifyReply = { ok: false, code: "not_recognised", message: "Face not recognised." };
+  const released = await advanceUntil(
+    "unseen release", () => lastRearmReasonSeen() === "timeout", 45000);
+  check("SOMEBODY UNRECOGNISED FOR AUTO_REARM_SECONDS IS RELEASED",
+        released && commits() === 1, `reason=${lastRearmReasonSeen()} commits=${commits()}`);
+
+  //     ...so when he comes back later, he is clocked OUT.
+  identifyReply = {
+    ok: true, code: "pending", pending: true, confirm_token: "tok-c",
+    confirm_seconds: 2, direction: "out",
+    employee: { id: 77, name: "Owen Pryce", first_name: "Owen" },
+  };
+  const backOut = await advanceUntil("back out", () => commits() === 2, 15000);
+  check("and coming back after that clocks him out", backOut, `commits=${commits()}`);
 
   // 10. The reported unpredictability: the grey-difference presence check is one
   //     fragile threshold, and when it never reports an empty scene the kiosk
@@ -413,6 +436,48 @@ const pendingIn = {
   check("the screen now shows the second person",
         /Bryn|Clocked/.test(nameEl() + " " + action()),
         `name="${nameEl()}" action="${action()}"`);
+
+  // 14. ...and serving Bryn released nobody. Alys is still standing there, so
+  //     when the camera picks her out again she must not be offered a clock-out.
+  identifyReply = {
+    ok: true, code: "pending", pending: true, confirm_token: "tok-A2",
+    confirm_seconds: 2, direction: "out",
+    employee: { id: 501, name: "Alys Bowen", first_name: "Alys" },
+  };
+  const beforeAlysAgain = commits();
+  await advance(20000);
+  check("THE FIRST PERSON IN A QUEUE STAYS HELD AFTER THE NEXT ONE CLOCKS",
+        commits() === beforeAlysAgain && !action().includes("Clocking OUT"),
+        `commits=${commits()} action="${action()}"`);
+
+  // 15. Cancel means "not now": a person who cancels and stays put must not see
+  //     the same countdown start again a moment later. Leaving releases them.
+  scenePixel = 0; faceOverride = null;
+  await advance(20000);
+  identifyReply = {
+    ok: true, code: "pending", pending: true, confirm_token: "tok-C",
+    confirm_seconds: 3, direction: "out",
+    employee: { id: 601, name: "Cai Jones", first_name: "Cai" },
+  };
+  scenePixel = 205;
+  await advanceUntil("Cai countdown", () => action().includes("Clocking OUT"), 12000);
+  const beforeCai = commits();
+  const countdownsBefore = calls.filter((c) => c.url.includes("identify")).length;
+  els["cancel-btn"].click();
+  await advance(20000);                       // Cai stays in front of the camera
+  check("A CANCELLED PERSON WHO STAYS IS NOT COUNTED DOWN AGAIN",
+        commits() === beforeCai && !action().includes("Clocking OUT"),
+        `commits=${commits()} action="${action()}"`);
+  check("the kiosk kept looking while they stood there",
+        calls.filter((c) => c.url.includes("identify")).length > countdownsBefore);
+
+  scenePixel = 0;                             // Cai steps away...
+  await advance(4000);
+  scenePixel = 205;                           // ...and comes back
+  const caiAgain = await advanceUntil(
+    "Cai again", () => action().includes("Clocking OUT"), 12000);
+  check("after stepping away, the countdown is offered again", caiAgain,
+        `action="${action()}"`);
 
   const failed = results.filter((r) => !r.ok);
   console.log(`\n${results.length - failed.length}/${results.length} checks passed`);

@@ -284,15 +284,43 @@ def test_short_attendance_keeps_its_break(db):
     assert shifts[0].paid_hours == pytest.approx(2.5)  # not 2.0
 
 
-def test_break_deducted_once_paid_time_exceeds_the_threshold(db):
-    """Just over six paid hours: the lunch comes off as usual."""
+def test_break_comes_off_gradually_past_the_threshold(db):
+    """Just over six paid hours: only the time past six hours comes off.
+
+    Taking the whole 30 minutes the moment six hours was crossed paid 6h15m
+    worked as 5.75 - less than 6h00m worked, which paid 6.0.
+    """
     employee = make_employee(db)
     events = [
         _event(employee, DIRECTION_IN, _utc(2026, 1, 12, 7, 30)),
         _event(employee, DIRECTION_OUT, _utc(2026, 1, 12, 13, 45)),
     ]
     shifts = pair_events(employee, events, LONDON, pattern=_pattern())
-    assert shifts[0].paid_hours == pytest.approx(5.75)  # 6.25h paid minus lunch
+    assert shifts[0].paid_hours == pytest.approx(6.0)  # 6.25h paid, 15 min off
+
+
+def test_the_full_break_comes_off_once_worked_past_it(db):
+    employee = make_employee(db)
+    events = [
+        _event(employee, DIRECTION_IN, _utc(2026, 1, 12, 7, 30)),
+        _event(employee, DIRECTION_OUT, _utc(2026, 1, 12, 16, 0)),
+    ]
+    shifts = pair_events(employee, events, LONDON, pattern=_pattern())
+    assert shifts[0].paid_hours == pytest.approx(8.0)  # 8.5h paid minus lunch
+
+
+def test_staying_longer_never_pays_less(db):
+    """Paid hours rise (or hold) with every later finish - no cliff at six hours."""
+    employee = make_employee(db)
+    paid = []
+    for minutes in range(0, 120, 5):
+        finish = _utc(2026, 1, 12, 12, 30) + dt.timedelta(minutes=minutes)
+        events = [
+            _event(employee, DIRECTION_IN, _utc(2026, 1, 12, 7, 30)),
+            _event(employee, DIRECTION_OUT, finish),
+        ]
+        paid.append(pair_events(employee, events, LONDON, pattern=_pattern())[0].paid_hours)
+    assert paid == sorted(paid), paid
 
 
 def test_break_threshold_of_zero_always_deducts(db):

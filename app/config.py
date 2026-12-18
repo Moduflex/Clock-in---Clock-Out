@@ -152,13 +152,26 @@ class Config:
     # Short, because the buttons should otherwise toggle as readily as the
     # automatic path does. Hands-free entries ignore this entirely.
     CLOCK_COOLDOWN_SECONDS = _int("CLOCK_COOLDOWN_SECONDS", 5)
+    # Every kiosk path (hands-free, buttons, keypad, fingerprint): a clock-out is
+    # refused this soon after a clock-in, and the screen says "already clocked
+    # in" instead. Without it, somebody still standing at the kiosk a few
+    # seconds after clocking in was clocked straight back out. Office manual
+    # entries are not affected. 0 switches the rule off.
+    KIOSK_MIN_CLOCK_OUT_SECONDS = _int("KIOSK_MIN_CLOCK_OUT_SECONDS", 10)
+    # A clock-in older than this is treated as a forgotten clock-out, so the
+    # next scan clocks the person IN again rather than OUT - one missed scan no
+    # longer flips every clocking after it. Separately, on a shift that does not
+    # run overnight, a clock-in from an earlier day counts as forgotten however
+    # few hours ago it was. The timesheet never pairs a clock-in and clock-out
+    # further apart than this into one shift.
+    MAX_SHIFT_HOURS = _float("MAX_SHIFT_HOURS", 16.0)
     TIMEZONE = os.getenv("TIMEZONE", "Europe/London")
 
     # --- Payroll ----------------------------------------------------------
     # Key for the encrypted hourly-rate columns (see services/payrates.py).
-    # Generate one with "flask payroll-key". Left blank, a key is derived from
-    # SECRET_KEY so a fresh install works - but then rotating SECRET_KEY makes
-    # every stored rate unreadable, which is why production should set this.
+    # Generate one with "python -m flask --app run payroll-key". Required in
+    # production, which refuses to start without it. Left blank elsewhere, a
+    # key is derived from SECRET_KEY so the test database works out of the box.
     PAYROLL_KEY = os.getenv("PAYROLL_KEY", "")
     # Four-weekly payroll: the Monday period 1 of the payroll year starts on.
     # The master sheet counts 28-day periods from here to fill in "Period:".
@@ -193,45 +206,30 @@ class Config:
     # committed, giving somebody who only walked past a chance to cancel.
     # 0 commits immediately.
     AUTO_CONFIRM_SECONDS = _int("AUTO_CONFIRM_SECONDS", 2)
-    # What stops the kiosk clocking somebody twice is *absence*: after an entry
-    # it waits until the person has walked away before clocking them again. That
-    # is the only throttle, deliberately - see AUTO_REQUIRE_DEPARTURE.
+    # Whoever is recognised is clocked to the opposite of their current state.
+    # Somebody who has just clocked is then not offered another automatic entry
+    # until they have left the camera's view: standing at the kiosk after
+    # clocking IN never turns into a "Clocking OUT" countdown. This is always
+    # on, held per person (so a queue still moves), and enforced by the kiosk
+    # page; the server separately refuses a clock-out within
+    # KIOSK_MIN_CLOCK_OUT_SECONDS of a clock-in. A confirmation token is single
+    # use, which handles replays without also blocking genuine clocking.
     #
-    # There is no minimum interval between entries. Whoever is recognised is
-    # clocked to the opposite of their current state, and nothing is refused for
-    # having clocked recently. A confirmation token is single use, which handles
-    # replays without also blocking genuine clocking.
-    # Require the person to leave the camera's view before they can be clocked
-    # again.
+    # (It used to be optional, as AUTO_REQUIRE_DEPARTURE, and off by default.
+    # Off meant a person still at the kiosk ten seconds after clocking in was
+    # offered a clock-out, so the setting was removed; an old .env line for it
+    # is ignored.)
     #
-    # OFF by default, by choice: with it on, somebody testing at their desk - or
-    # standing at a kiosk the camera can always see - gets clocked once and then
-    # watches a screen that appears stuck. Off means any recognised face is
-    # clocked immediately, the same face included, which is the behaviour most
-    # people expect from a face-operated switch.
-    #
-    # The consequence is worth understanding: somebody who stays in front of the
-    # camera is clocked in and out repeatedly, roughly every few seconds, and the
-    # only thing between them and a messy timesheet is the AUTO_CONFIRM_SECONDS
-    # countdown. Turn this back on for a kiosk sited where people loiter.
-    AUTO_REQUIRE_DEPARTURE = _bool("AUTO_REQUIRE_DEPARTURE", False)
     # How long the scene must read empty for a departure to count. Long enough
     # not to be triggered by somebody shifting their weight, short enough that
     # stepping aside and back is not a chore.
     AUTO_DEPARTURE_MS = _int("AUTO_DEPARTURE_MS", 900)
-    # Re-arm anyway after this many seconds, even if the camera never reports an
-    # empty scene.
-    #
-    # Departure gating on its own has a hard failure mode: if the camera can
-    # always see somebody - a kiosk facing a desk, a busy doorway that is never
-    # empty, or a presence threshold set too low - it clocks once and then never
-    # again, with no indication why. This fallback guarantees the kiosk always
-    # comes back to life.
-    #
-    # The trade-off runs the other way: somebody permanently in view will be
-    # offered a clock every AUTO_REARM_SECONDS, so keep it long enough that the
-    # countdown is a real chance to cancel. Set 0 to disable the fallback and
-    # rely on departure alone.
+    # Where the camera can never see an empty scene (a doorway that is never
+    # clear, a poster it keeps seeing), somebody held back counts as gone once
+    # they have gone unrecognised for this many seconds. Counted from when they
+    # were last recognised, so a person still standing there is never released
+    # by it. Without it, someone who left through a never-empty scene could not
+    # clock again. 0 relies on departure alone.
     AUTO_REARM_SECONDS = _int("AUTO_REARM_SECONDS", 30)
     # While latched, ask the server every so often whether anybody is still in
     # front of the camera.
@@ -428,8 +426,28 @@ class Config:
         return options
 
 
+#: The development database: a local SQLite file, so testing at a desk can never
+#: write clockings into the live database. Override with DEV_DATABASE_URI.
+DEV_DATABASE_FILE = BASE_DIR / "instance" / "dev.sqlite3"
+
+
 class DevelopmentConfig(Config):
+    """``python run.py`` and the office scripts without ``--live``.
+
+    Deliberately *not* the MySQL database in .env: that is the live one, and a
+    test clocking made from a desk lands in real timesheets and real payroll.
+    Only ``wsgi.py`` (the production server) and ``--live`` reach MySQL.
+    """
+
     DEBUG = True
+
+    @property
+    def SQLALCHEMY_DATABASE_URI(self) -> str:  # noqa: N802 - Flask config name
+        configured = (os.getenv("DEV_DATABASE_URI") or "").strip()
+        if configured:
+            return configured
+        DEV_DATABASE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        return f"sqlite:///{DEV_DATABASE_FILE.as_posix()}"
 
 
 class ProductionConfig(Config):
@@ -459,3 +477,18 @@ def get_config(name: str | None = None) -> Config:
     """Return a config instance for *name*, falling back to FLASK_ENV."""
     key = (name or os.getenv("FLASK_ENV") or "development").strip().lower()
     return CONFIGS.get(key, DevelopmentConfig)()
+
+
+def describe_database(uri: str) -> str:
+    """One line saying which database *uri* is, password left out.
+
+    Printed by the office scripts and logged at start-up, so nobody has to
+    guess whether what they are about to do touches live data.
+    """
+    if uri.startswith("sqlite"):
+        location = uri.split("///", 1)[-1] or "memory"
+        return f"test database (SQLite file {location})"
+    from sqlalchemy.engine import make_url
+
+    url = make_url(uri)
+    return f"{url.get_backend_name()} database {url.database} on {url.host}"

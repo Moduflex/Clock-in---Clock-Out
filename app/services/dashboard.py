@@ -32,7 +32,7 @@ from ..models import (
     visible_employee_clause,
 )
 from . import attendance
-from .payroll_sheet import period_bounds, sheet_employees
+from .payroll_sheet import anchor_out_of_date, period_bounds, sheet_employees
 from .timesheet import Shift, build_timesheet, summarise, to_local
 
 #: Past this many minutes late, a missing clock-in stops being a warning and
@@ -241,6 +241,8 @@ class Payroll:
     warnings: int
     missing_rate: int
     overtime_hours: float
+    #: PAYROLL_PERIOD_1_START is over a payroll year old - see anchor_out_of_date.
+    anchor_out_of_date: bool = False
 
     @property
     def week_states(self) -> list[str]:
@@ -263,7 +265,7 @@ def payroll(
     period, start, end = period_bounds(today, anchor, periods_per_year)
     covered_to = min(today, end)
 
-    on_sheet = sheet_employees()
+    on_sheet = sheet_employees(start=start, end=covered_to, tz=tz)
     # Salaried staff are deliberately not on the four-weekly sheet, so their
     # hours are not what makes it ready - see payroll_sheet.sheet_employees.
     ids = {employee.id for employee in on_sheet}
@@ -290,6 +292,7 @@ def payroll(
         warnings=len(problems),
         missing_rate=sum(1 for employee in on_sheet if employee.basic_rate is None),
         overtime_hours=round(sum(total.overtime_hours for total in totals), 2),
+        anchor_out_of_date=anchor_out_of_date(today, anchor, periods_per_year),
     )
 
 

@@ -39,7 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from sqlalchemy import select  # noqa: E402
 
-from app import create_app  # noqa: E402
+from app.scripting import add_live_flag, script_app  # noqa: E402
 from app.extensions import db  # noqa: E402
 from app.models import FINGER_POSITIONS, Employee, FingerprintTemplate  # noqa: E402
 from app.services.fingerprint import (  # noqa: E402
@@ -275,6 +275,7 @@ def main() -> int:
     parser.add_argument("--url", default="http://127.0.0.1:5000", help="The app's address.")
     parser.add_argument("--token", help="Kiosk token (defaults to KIOSK_TOKEN in .env).")
     parser.add_argument("--timeout", type=float, default=20.0, help="Capture wait, seconds.")
+    add_live_flag(parser)
     args = parser.parse_args()
 
     try:
@@ -282,7 +283,7 @@ def main() -> int:
     except Exception:  # pragma: no cover
         pass
 
-    app = create_app("development")
+    app = script_app(args.live)
     with app.app_context():
         try:
             if args.selftest:

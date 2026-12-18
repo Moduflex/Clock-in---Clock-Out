@@ -13,11 +13,11 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from app.models import DIRECTION_IN, DIRECTION_OUT, AttendanceEvent, ShiftPattern, WorkingWeek
+from app.services.payroll_sheet import anchor_out_of_date, last_completed_period, period_bounds
 from app.services.timesheet import (
     build_timesheet,
     default_range,
     is_whole_weeks,
-    pay_range,
     split_overtime,
     summarise,
     to_master_csv,
@@ -133,36 +133,41 @@ def test_default_range_takes_a_week_count():
     assert is_whole_weeks(start, end)
 
 
-def test_pay_range_is_four_whole_weeks_ending_last_sunday():
-    start, end = pay_range(dt.date(2026, 1, 21))  # a Wednesday
-    assert end == dt.date(2026, 1, 18)  # last Sunday, not this week's
-    assert start == dt.date(2025, 12, 22)  # Monday four weeks earlier
-    assert (end - start).days + 1 == 28
+ANCHOR = dt.date(2026, 3, 30)  # period 1 starts Monday 30 March 2026
+
+
+def test_last_pay_period_is_the_payroll_period_that_has_ended():
+    # Wednesday 6 May 2026 is in period 2 (27/04-24/05), so period 1 is paid.
+    number, start, end = last_completed_period(dt.date(2026, 5, 6), ANCHOR)
+    assert (number, start, end) == (1, dt.date(2026, 3, 30), dt.date(2026, 4, 26))
     assert is_whole_weeks(start, end)
 
 
-def test_pay_range_excludes_the_week_in_progress():
-    """Run on a Monday, the current week is still left out entirely."""
-    monday = dt.date(2026, 1, 19)
-    start, end = pay_range(monday)
-    assert end == monday - dt.timedelta(days=1)
-    assert end < week_start(monday)
-    assert start == week_start(monday) - dt.timedelta(days=28)
+def test_last_pay_period_does_not_slide_with_the_day_it_is_run():
+    """Run on time or a week late, a wage run covers the same 28 days.
+
+    The old "four weeks up to last Sunday" covered 06/04-03/05 when run on
+    4 May, and still labelled it period 1.
+    """
+    for day in (dt.date(2026, 4, 27), dt.date(2026, 5, 4), dt.date(2026, 5, 24)):
+        assert last_completed_period(day, ANCHOR) == (
+            1,
+            dt.date(2026, 3, 30),
+            dt.date(2026, 4, 26),
+        )
 
 
-def test_pay_range_is_default_range_shifted_back_one_week():
-    for day in (dt.date(2026, 1, 19), dt.date(2026, 1, 21), dt.date(2026, 1, 25)):
-        pay_start, pay_end = pay_range(day)
-        default_start, default_end = default_range(day)
-        assert pay_start == default_start - dt.timedelta(days=7)
-        assert pay_end == default_end - dt.timedelta(days=7)
+def test_last_pay_period_leaves_the_running_period_out():
+    # On the last day of period 10 that period has not ended yet.
+    number, _, end = last_completed_period(dt.date(2027, 1, 3), ANCHOR)
+    assert number == 9
+    assert end == dt.date(2026, 12, 6)
+    assert period_bounds(dt.date(2027, 1, 3), ANCHOR)[0] == 10
 
 
-def test_pay_range_takes_a_week_count():
-    start, end = pay_range(dt.date(2026, 1, 21), weeks=13)
-    assert (end - start).days + 1 == 13 * 7
-    assert end == dt.date(2026, 1, 18)
-    assert is_whole_weeks(start, end)
+def test_anchor_is_flagged_once_a_payroll_year_has_passed():
+    assert not anchor_out_of_date(dt.date(2027, 3, 28), ANCHOR)  # last day of period 13
+    assert anchor_out_of_date(dt.date(2027, 3, 29), ANCHOR)
 
 
 # --- the split itself ---------------------------------------------------------

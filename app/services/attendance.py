@@ -1,15 +1,29 @@
 """Clock-in / clock-out rules.
 
-The attendance log is append-only. Two rules do most of the work:
+The attendance log is append-only. These rules do most of the work:
 
 *Alternation* - a scan records whichever direction is the opposite of the
-person's last entry, so nobody has to remember to press a button. Somebody who
-forgot to clock out yesterday is flagged in the timesheet report rather than
-being silently patched, because guessing a leaving time is a payroll error.
+person's last entry, so nobody has to remember to press a button.
 
-*Cooldown* - repeat scans within a short window are reported back as "already
-clocked in" instead of writing a second row. Without this, standing in front of
-the camera for three seconds would clock you in and straight back out again.
+*Forgotten clock-outs* - a clock-in that cannot still be open (older than
+``MAX_SHIFT_HOURS``, or from an earlier day on a daytime shift) does not count.
+The next scan is then a fresh clock-IN, not a clock-out, so one missed scan no
+longer flips every clocking after it. The forgotten one is flagged on the
+timesheet rather than silently patched, because guessing a leaving time is a
+payroll error.
+
+*Kiosk guards* - at the kiosk a clock-out is refused within
+``KIOSK_MIN_CLOCK_OUT_SECONDS`` of a clock-in, and a second clock-in while
+already clocked in is refused. Both are reported back as "already clocked in".
+Without them, standing at the kiosk a few seconds too long clocked you straight
+back out, and a double press paid the day twice. Office manual entries are
+corrections and skip both.
+
+*Cooldown* - repeat button presses within a short window are reported back
+instead of writing a second row.
+
+Every clocking also records the shift rules in force at that moment, so the
+hours are later paid on the shift actually worked - see ``ShiftRules``.
 
 The same log answers the other daily question - who is *not* here. See
 :func:`daily_presence`, which sorts the active list into on site, gone home and
@@ -22,6 +36,7 @@ import datetime as dt
 from dataclasses import dataclass
 from zoneinfo import ZoneInfo
 
+from flask import current_app
 from sqlalchemy import func, select
 
 from ..extensions import db
@@ -36,7 +51,14 @@ from ..models import (
     utcnow,
     visible_employee_clause,
 )
-from .timesheet import get_default_pattern, local_day_bounds
+from .timesheet import (
+    ShiftRules,
+    clock_in_is_stale,
+    get_default_pattern,
+    get_timezone,
+    local_day_bounds,
+    rules_for,
+)
 
 
 @dataclass(frozen=True)
@@ -80,17 +102,35 @@ def last_event(employee_id: int, *, before: dt.datetime | None = None) -> Attend
     return db.session.scalars(stmt).first()
 
 
-def next_direction(employee_id: int) -> str:
-    """The direction a scan should record next: the opposite of the last one."""
-    previous = last_event(employee_id)
-    if previous is None or previous.direction == DIRECTION_OUT:
-        return DIRECTION_IN
-    return DIRECTION_OUT
+def current_rules(employee: Employee) -> ShiftRules | None:
+    """The shift *employee* is on right now, frozen for storing on a clocking."""
+    return ShiftRules.from_pattern(employee.shift_pattern or get_default_pattern())
 
 
-def is_clocked_in(employee_id: int) -> bool:
-    previous = last_event(employee_id)
-    return previous is not None and previous.direction == DIRECTION_IN
+def is_open_clock_in(event: AttendanceEvent | None, at: dt.datetime | None = None) -> bool:
+    """True if *event* is a clock-in that can still be open at *at* (naive UTC).
+
+    False for a clock-out, and for a clock-in so old it must be a forgotten
+    clock-out - see :func:`timesheet.clock_in_is_stale`.
+    """
+    if event is None or event.direction != DIRECTION_IN:
+        return False
+    tz = get_timezone(current_app.config["TIMEZONE"])
+    rules = rules_for(event, fallback=event.employee.shift_pattern or get_default_pattern())
+    return not clock_in_is_stale(event.occurred_at, at or utcnow(), tz, rules)
+
+
+def next_direction(employee_id: int, *, at: dt.datetime | None = None) -> str:
+    """The direction a scan should record next.
+
+    The opposite of the last entry - except that a forgotten clock-in does not
+    count, so somebody who never clocked out yesterday is clocked IN today.
+    """
+    return DIRECTION_OUT if is_open_clock_in(last_event(employee_id), at) else DIRECTION_IN
+
+
+def is_clocked_in(employee_id: int, *, at: dt.datetime | None = None) -> bool:
+    return is_open_clock_in(last_event(employee_id), at)
 
 
 def record_clock(
@@ -106,6 +146,8 @@ def record_clock(
     occurred_at: dt.datetime | None = None,
     commit: bool = True,
     automatic: bool = False,
+    min_out_seconds: int = 0,
+    refuse_repeat_in: bool = False,
 ) -> ClockResult:
     """Record a clock event for *employee*.
 
@@ -114,19 +156,52 @@ def record_clock(
 
     *automatic* marks a hands-free entry that nobody asked for by pressing
     anything. Such an entry never overrides the cooldown, even when a direction
-    is supplied, because merely being seen by the camera states no intent.
+    is supplied, because merely being seen by the camera states no intent. Nor
+    is it recorded if it no longer matches their state - two sightings racing
+    each other must not write the same direction twice.
+
+    The kiosk passes the two guards below; office corrections pass neither.
+
+    *min_out_seconds* - a clock-out this soon after a clock-in is not recorded;
+    the result reports them still clocked in.
+
+    *refuse_repeat_in* - a clock-in while already clocked in is not recorded.
+    A second IN in the same shift would otherwise be paid as a second day.
     """
     # Whether anybody actually asked for this direction governs the cooldown.
     stated_intent = direction is not None and not automatic
+    moment = occurred_at or utcnow()
     if direction is None:
-        direction = next_direction(employee.id)
+        direction = next_direction(employee.id, at=moment)
     if direction not in DIRECTIONS:
         raise ValueError(f"direction must be one of {DIRECTIONS!r}, got {direction!r}")
 
-    moment = occurred_at or utcnow()
+    previous = last_event(employee.id)
+
+    def unchanged(state: str) -> ClockResult:
+        return ClockResult(
+            employee=employee,
+            direction=state,
+            event=None,
+            recorded=False,
+            duplicate_of=previous,
+        )
+
+    still_in = is_open_clock_in(previous, moment)
+    if previous is not None:
+        if direction == DIRECTION_IN and still_in and (refuse_repeat_in or automatic):
+            return unchanged(DIRECTION_IN)
+        if direction == DIRECTION_OUT and automatic and not still_in:
+            return unchanged(DIRECTION_OUT)
+        if (
+            direction == DIRECTION_OUT
+            and still_in
+            and min_out_seconds > 0
+            and 0 <= (moment - previous.occurred_at).total_seconds() < min_out_seconds
+        ):
+            return unchanged(DIRECTION_IN)
 
     if cooldown_seconds > 0:
-        previous = last_event(employee.id)
         within_cooldown = (
             previous is not None
             and (moment - previous.occurred_at).total_seconds() < cooldown_seconds
@@ -159,6 +234,7 @@ def record_clock(
                     duplicate_of=previous,
                 )
 
+    rules = current_rules(employee)
     event = AttendanceEvent(
         employee_id=employee.id,
         direction=direction,
@@ -168,6 +244,7 @@ def record_clock(
         device_label=device_label,
         note=note,
         created_by_id=created_by_id,
+        shift_rules=rules.to_json() if rules is not None else None,
     )
     db.session.add(event)
     if commit:
@@ -373,7 +450,10 @@ def daily_presence(
             last_seen = latest.occurred_at
         else:
             previous = last_event(employee.id, before=start)
-            on_site = previous is not None and previous.direction == DIRECTION_IN
+            # A clock-in from before the day still counts - a night shift that
+            # started at 22:00 is a person in the building - unless it is a
+            # forgotten clock-out, which says nothing about today.
+            on_site = is_open_clock_in(previous, reference)
             first_in = last_out = None
             last_seen = previous.occurred_at if previous is not None else None
 

@@ -53,10 +53,36 @@ def test_a_typed_number_clocks_in_then_out(client, db, app):
     assert event.direction == DIRECTION_IN
     assert event.device_label == app.config["KIOSK_DEVICE_LABEL"]
 
+    # A minute later they can clock out.
+    event.occurred_at -= dt.timedelta(minutes=1)
+    db.session.commit()
     second = _clock(client, "E042", direction="out")
     assert second.json["direction"] == "out"
     assert second.json["recorded"] is True
     assert db.session.query(AttendanceEvent).count() == 2
+
+
+def test_the_keypad_cannot_clock_out_seconds_after_clocking_in(client, db):
+    make_employee(db, ref="E042")
+    _clock(client, "E042")
+
+    second = _clock(client, "E042", direction="out")
+    assert second.json["recorded"] is False
+    assert second.json["direction"] == "in"
+    assert db.session.query(AttendanceEvent).count() == 1
+
+
+def test_typing_the_number_twice_does_not_clock_in_twice(client, db):
+    """A second explicit Clock in while clocked in would pay the day twice."""
+    employee = make_employee(db, ref="E042")
+    _clock(client, "E042", direction="in")
+    db.session.query(AttendanceEvent).one().occurred_at -= dt.timedelta(minutes=5)
+    db.session.commit()
+
+    again = _clock(client, "E042", direction="in")
+    assert again.json["recorded"] is False
+    assert again.json["direction"] == "in"
+    assert db.session.query(AttendanceEvent).filter_by(employee_id=employee.id).count() == 1
 
 
 def test_the_entry_is_marked_keypad_not_face(client, db):

@@ -53,7 +53,9 @@ from ..services.enrolment import enrol_employee, remove_enrolment
 from ..services.payrates import PayRateError, parse_rate, rate_text
 from ..services.payroll_sheet import (
     excluded_salaried,
+    last_completed_period,
     payroll_period,
+    period_bounds,
     sheet_employees,
     to_master_xlsx,
 )
@@ -64,7 +66,6 @@ from ..services.timesheet import (
     get_timezone,
     is_whole_weeks,
     list_departments,
-    pay_range,
     summarise,
     to_csv,
     to_local,
@@ -205,6 +206,11 @@ def _parse_date(raw: str | None, default: dt.date) -> dt.date:
         return default
 
 
+def _payroll_anchor() -> dt.date:
+    """The Monday period 1 of the payroll year starts on (PAYROLL_PERIOD_1_START)."""
+    return _parse_date(current_app.config["PAYROLL_PERIOD_1_START"], dt.date(2026, 3, 30))
+
+
 def _local_to_utc(raw: str) -> dt.datetime:
     """Parse an operator-entered local date/time into a naive UTC timestamp."""
     text = raw.strip().replace("T", " ")
@@ -301,7 +307,7 @@ def dashboard():
         payroll=dashboard_service.payroll(
             today,
             tz,
-            _parse_date(current_app.config["PAYROLL_PERIOD_1_START"], dt.date(2026, 3, 30)),
+            _payroll_anchor(),
             current_app.config["PAYROLL_PERIODS_PER_YEAR"],
         ),
         refresh_seconds=current_app.config["DASHBOARD_REFRESH_SECONDS"],
@@ -636,12 +642,19 @@ def timesheets():
     totals = summarise(shifts)
     snapped_start, snapped_end = whole_weeks(start, end)
     today = dt.datetime.now(tz).date()
-    pay_start, pay_end = pay_range(today)
+    anchor = _payroll_anchor()
+    periods = current_app.config["PAYROLL_PERIODS_PER_YEAR"]
+    pay_period, pay_start, pay_end = last_completed_period(today, anchor, periods)
+    # Which period the chosen range starts in - the number the master sheet
+    # will be labelled with - and whether the range is exactly that period.
+    range_period, range_period_start, range_period_end = period_bounds(start, anchor, periods)
     return render_template(
         "admin/timesheets.html",
         shifts=shifts,
         totals=totals,
-        salaried=excluded_salaried(employee_id=employee_id, department=department),
+        salaried=excluded_salaried(
+            employee_id=employee_id, department=department, start=start, end=end, tz=tz
+        ),
         weeks=weekly_totals(totals),
         start=start,
         end=end,
@@ -649,8 +662,13 @@ def timesheets():
         snapped_start=snapped_start,
         snapped_end=snapped_end,
         shortcuts=_week_shortcuts(today),
+        pay_period=pay_period,
         pay_start=pay_start,
         pay_end=pay_end,
+        range_period=range_period,
+        range_period_start=range_period_start,
+        range_period_end=range_period_end,
+        is_pay_period=(start, end) == (range_period_start, range_period_end),
         employee_id=employee_id,
         department=department,
         departments=list_departments(),
@@ -695,17 +713,15 @@ def timesheets_master_csv():
 def timesheets_master_xlsx():
     """The four-weekly master sheet in the payroll workbook's own layout.
 
-    Everyone active appears, whether or not they clocked anything, and the
-    right-hand pay columns are Excel formulas rather than numbers - see
-    services/payroll_sheet.py.
+    Everyone active appears, whether or not they clocked anything, as does a
+    leaver who clocked during the period. The right-hand pay columns are Excel
+    formulas rather than numbers - see services/payroll_sheet.py.
     """
     start, end, employee_id, department, tz = _timesheet_args()
     shifts = build_timesheet(
         start, end, tz, employee_id=employee_id, department=department
     )
-    anchor = _parse_date(
-        current_app.config["PAYROLL_PERIOD_1_START"], dt.date(2026, 3, 30)
-    )
+    anchor = _payroll_anchor()
     periods = current_app.config["PAYROLL_PERIODS_PER_YEAR"]
     raw_period = request.args.get("period")
     period = (
@@ -718,7 +734,9 @@ def timesheets_master_xlsx():
         summarise(shifts),
         start,
         end,
-        employees=sheet_employees(employee_id=employee_id, department=department),
+        employees=sheet_employees(
+            employee_id=employee_id, department=department, start=start, end=end, tz=tz
+        ),
         period=period,
         company_name=current_app.config["PAYROLL_COMPANY_NAME"],
     )

@@ -237,6 +237,10 @@
             </a>
             <p class="mf-payroll-foot">Excel, one row per employee &middot;
                 figures cover {{ payroll.start.strftime('%d/%m') }} to {{ payroll.covered_to.strftime('%d/%m') }}</p>
+            {% if payroll.anchor_out_of_date %}
+            <p class="mf-payroll-foot mf-figure-warn">Period numbers are counted from a period 1 more than a
+                payroll year ago. Set PAYROLL_PERIOD_1_START to this year's period 1 so they match payroll.</p>
+            {% endif %}
         </div>
 
         <div class="mf-panel">

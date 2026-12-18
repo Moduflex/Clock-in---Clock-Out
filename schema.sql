@@ -98,6 +98,7 @@ CREATE TABLE attendance_event (
 	is_voided BOOL NOT NULL, 
 	created_at DATETIME NOT NULL, 
 	created_by_id INTEGER, 
+	shift_rules TEXT, 
 	PRIMARY KEY (id), 
 	FOREIGN KEY(employee_id) REFERENCES employee (id) ON DELETE CASCADE, 
 	FOREIGN KEY(created_by_id) REFERENCES admin_user (id) ON DELETE SET NULL

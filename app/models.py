@@ -7,6 +7,8 @@ same models run on MySQL in production and on SQLite in the test suite.
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+import hmac
 from typing import TYPE_CHECKING
 
 import bcrypt
@@ -463,6 +465,13 @@ class AttendanceEvent(db.Model):
     created_by_id: Mapped[int | None] = mapped_column(
         ForeignKey("admin_user.id", ondelete="SET NULL")
     )
+    # The shift rules in force when this clocking was made (times, break, pay
+    # past the end), as JSON - see timesheet.ShiftRules. Hours are paid on
+    # these, so moving somebody to another shift, or editing a shift's times,
+    # changes clockings from then on and never reprices shifts already worked.
+    # NULL on rows recorded before this column existed: those use the
+    # employee's current shift, as they always did.
+    shift_rules: Mapped[str | None] = mapped_column(Text)
 
     employee: Mapped[Employee] = relationship(back_populates="events")
 
@@ -505,10 +514,40 @@ class AdminUser(UserMixin, db.Model):
         except (ValueError, TypeError):
             return False
 
-    # Flask-Login reads is_active to block disabled accounts.
+    # --- sessions ------------------------------------------------------------
+    # The session cookie, and the "keep me signed in" cookie, carry get_id().
+    # Were that the bare row id, resetting a password would leave every browser
+    # already signed in as this account still signed in - including whoever the
+    # reset was meant to lock out. Adding a fingerprint of the password hash
+    # means a new password ends every existing session at once, with no extra
+    # column: bcrypt salts each hash, so even re-setting the same password
+    # changes it.
+    def session_token(self) -> str:
+        """A short fingerprint of the current password hash.
+
+        SHA-256 of the bcrypt string, not a slice of it: the session cookie is
+        signed but readable, and a one-way digest gives away nothing that would
+        help guess the password.
+        """
+        digest = hashlib.sha256((self.password_hash or "").encode("ascii"))
+        return digest.hexdigest()[:16]
+
+    def get_id(self) -> str:
+        return f"{self.id}:{self.session_token()}"
+
+    def session_token_matches(self, token: str) -> bool:
+        return hmac.compare_digest(token or "", self.session_token())
+
+    # Flask-Login refuses to sign in an inactive account, and UserMixin reports
+    # one as not authenticated, so disabling also ends the sessions it already
+    # has. The user loader in app/__init__.py checks it as well, explicitly.
     @property
     def is_active(self) -> bool:  # type: ignore[override]
         return bool(self.is_active_flag)
+
+    @property
+    def display_name(self) -> str:
+        return self.full_name or self.username
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"<AdminUser {self.username}>"

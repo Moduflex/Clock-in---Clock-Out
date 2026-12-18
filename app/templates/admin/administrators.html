@@ -1,0 +1,122 @@
+{% extends "base.html" %}
+{% block title %}Administrators &mdash; {{ app_name }}{% endblock %}
+
+{% block content %}
+<h1>Administrators</h1>
+<p class="mf-subtitle">Who can sign in to the office pages. Every administrator can see and change
+    everything here &mdash; pay rates, timesheets, manual entries and other administrators &mdash;
+    so only add people who should see what everybody earns.</p>
+
+<div class="mf-section-head">
+    <h2>{{ admins | length }} account{{ '' if admins | length == 1 else 's' }}</h2>
+    <button class="mf-btn" type="button" data-dialog-open="admin-dialog">Add an administrator</button>
+</div>
+
+<div class="mf-table-wrap">
+    <table class="mf-table">
+        <thead>
+            <tr>
+                <th>Name</th>
+                <th>Username</th>
+                <th>Status</th>
+                <th>Last signed in</th>
+                <th>Added</th>
+                <th></th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for admin in admins %}
+            <tr>
+                <td>
+                    <a href="{{ url_for('administrators.detail', admin_id=admin.id) }}">{{ admin.display_name }}</a>
+                    {% if admin.id == current_user.id %}<span class="mf-badge">You</span>{% endif %}
+                </td>
+                <td>{{ admin.username }}</td>
+                <td>
+                    {% if admin.is_active %}
+                    <span class="mf-badge mf-badge-in">Active</span>
+                    {% else %}
+                    <span class="mf-badge mf-badge-danger">Disabled</span>
+                    {% endif %}
+                </td>
+                <td>{{ admin.last_login_at | localtime if admin.last_login_at else 'Never' }}</td>
+                <td>{{ admin.created_at | localtime('%d/%m/%Y') }}</td>
+                <td>
+                    <a class="mf-btn mf-btn-secondary"
+                       href="{{ url_for('administrators.detail', admin_id=admin.id) }}">Manage</a>
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+<p class="mf-note">Accounts are disabled rather than deleted, so their name stays against any
+    manual entry or correction they made. Disabling someone, or resetting their password, signs
+    them out straight away.</p>
+
+{# --- Add an administrator ------------------------------------------------ #}
+<dialog class="mf-dialog" id="admin-dialog"
+        aria-labelledby="admin-dialog-title"
+        {% if open_dialog %}data-open="true"{% endif %}>
+    <div class="mf-dialog-head">
+        <h2 id="admin-dialog-title">Add an administrator</h2>
+        <button class="mf-dialog-close" type="button" data-dialog-close aria-label="Close">&times;</button>
+    </div>
+    <div class="mf-dialog-body">
+        <form method="post" action="{{ url_for('administrators.create') }}" novalidate>
+            {{ form.csrf_token }}
+
+            <div class="mf-field">
+                {{ form.full_name.label }}
+                {{ form.full_name(autocomplete="off", placeholder="e.g. Jo Smith") }}
+                {% for error in form.full_name.errors %}<div class="mf-error">{{ error }}</div>{% endfor %}
+            </div>
+            <div class="mf-field">
+                {{ form.username.label }}
+                {{ form.username(autocomplete="off", autocapitalize="none", spellcheck="false", placeholder="e.g. jsmith") }}
+                {% for error in form.username.errors %}<div class="mf-error">{{ error }}</div>{% endfor %}
+            </div>
+            <div class="mf-field">
+                {{ form.password.label }}
+                {{ form.password(autocomplete="new-password") }}
+                {% for error in form.password.errors %}<div class="mf-error">{{ error }}</div>{% endfor %}
+            </div>
+            <div class="mf-field">
+                {{ form.confirm.label }}
+                {{ form.confirm(autocomplete="new-password") }}
+                {% for error in form.confirm.errors %}<div class="mf-error">{{ error }}</div>{% endfor %}
+            </div>
+            <p class="mf-note">At least 10 characters. A short phrase is easier to remember and
+                harder to guess than a jumble of symbols.</p>
+
+            <div class="mf-field">
+                {{ form.your_password.label }}
+                {{ form.your_password(autocomplete="current-password") }}
+                {% for error in form.your_password.errors %}<div class="mf-error">{{ error }}</div>{% endfor %}
+            </div>
+            <p class="mf-note">Your own password, to confirm it is you. It stops a screen left
+                signed in from being used to add a login.</p>
+
+            <div class="mf-btn-row">
+                <button class="mf-btn" type="submit">Add administrator</button>
+                <button class="mf-btn mf-btn-secondary" type="button" data-dialog-close>Cancel</button>
+            </div>
+        </form>
+    </div>
+</dialog>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/dialogs.js') }}"></script>
+{# Without JavaScript a <dialog> stays hidden. Show the form inline instead. #}
+<noscript>
+    <style>
+        dialog.mf-dialog {
+            display: block;
+            position: static;
+            margin: 0 0 1.25rem;
+            width: min(34rem, 100%);
+        }
+    </style>
+</noscript>
+{% endblock %}
