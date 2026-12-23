@@ -470,6 +470,29 @@ connection.
 
 ---
 
+## The calendar
+
+`/admin/calendar` shows how long each person was **clocked in**, day by day.
+
+- **Everyone** is a Monday&ndash;Sunday week, one row per active employee. People with
+  nothing recorded stay on it, because a blank row is often what is being looked for.
+- **One person** is a full month with a total for each week. Pick them from the
+  list or select their name; the current month is also on their employee page.
+
+These are clocked hours, breaks included. Paid hours, with the shift band,
+15-minute steps and breaks applied, stay on the timesheet.
+
+| Shown as | Meaning |
+|---|---|
+| Blue bar | Clocked in and out. A full bar is 12 hours. |
+| Green bar, "now" | Still on site. The time so far is included in the totals. |
+| Amber | A missed scan. It adds nothing to the totals; select it to open Manual entry with the person, date, direction and usual shift time filled in. |
+
+An open clock-in counts as "still on site" for 16 hours, then as a missed
+clock-out. A night shift is shown on the day it started.
+
+---
+
 ## The payroll master sheet
 
 Press **4 weeks pay** first: it sets the range to the four whole Monday&ndash;Sunday
@@ -1274,6 +1297,7 @@ already states intent.
 | `app/services/recognition.py` | Ties the engine and index to Flask and MySQL. |
 | `app/services/attendance.py` | Alternation and cooldown rules, and the daily present/absent split. |
 | `app/services/dashboard.py` | The office dashboard: the four presence states, the exceptions, payroll readiness and kiosk state. |
+| `app/services/clock_calendar.py` | Clocked hours per person per day, for the month and team-week calendars. |
 | `app/services/enrolment.py` | Enrolment with same-person and duplicate checks. |
 | `app/services/timesheet.py` | Pairing events into shifts, paid hours, Monday–Sunday weeks, the standard/overtime split, CSV, timezones. |
 | `app/services/payroll_sheet.py` | The four-weekly master sheet: the payroll workbook's layout, and its live formulas. |

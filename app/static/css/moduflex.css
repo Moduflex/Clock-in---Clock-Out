@@ -10,16 +10,18 @@
 
 :root {
     /* Brand blues */
-    --mf-blue-900: #0a2f4f;
-    --mf-blue-700: #0b4f8a;
-    --mf-blue-500: #1573bd;
-    --mf-blue-100: #e3eef7;
+    --mf-blue-900: #1f5673;
+    --mf-blue-700: #2f7ba0;
+    --mf-blue-500: #6faac4;
+    --mf-blue-100: #eef4f7;
+    --mf-blue-hover: #276c8e;
 
     /* Greys */
-    --mf-grey-900: #23282d;
-    --mf-grey-600: #5c666f;
-    --mf-grey-300: #c8ced4;
-    --mf-grey-100: #f1f3f5;
+    --mf-grey-900: #33383c;
+    /* Darker than the brand grey (#8d9097), which is too faint for small text. */
+    --mf-grey-600: #666b73;
+    --mf-grey-300: #dbe3e7;
+    --mf-grey-100: #f6f9fa;
     --mf-white: #ffffff;
 
     /* Status */
@@ -35,8 +37,22 @@
         Arial, Helvetica, sans-serif;
     --mf-font-body: "Bahnschrift Light", "Bahnschrift", Arial, Helvetica, sans-serif;
 
+    --mf-radius: 8px;
+    --mf-shadow: none;
+}
+
+/* The kiosk keeps the darker, higher-contrast set it was tuned with: it is read
+   from across a workshop, and the office palette is too light for that. */
+body.mf-kiosk {
+    --mf-blue-900: #0a2f4f;
+    --mf-blue-700: #0b4f8a;
+    --mf-blue-500: #1573bd;
+    --mf-blue-100: #e3eef7;
+    --mf-grey-900: #23282d;
+    --mf-grey-600: #5c666f;
+    --mf-grey-300: #c8ced4;
+    --mf-grey-100: #f1f3f5;
     --mf-radius: 4px;
-    --mf-shadow: 0 1px 3px rgba(35, 40, 45, 0.16);
 }
 
 * {
@@ -49,7 +65,7 @@ body {
     font-size: 16px;
     line-height: 1.5;
     color: var(--mf-grey-900);
-    background: var(--mf-grey-100);
+    background: var(--mf-white);
 }
 
 h1,
@@ -63,13 +79,16 @@ th,
 }
 
 h1 {
-    font-size: 1.6rem;
+    font-size: 1.7rem;
+    line-height: 1.2;
     margin: 0 0 0.25rem;
+    color: var(--mf-blue-700);
 }
 
 h2 {
-    font-size: 1.2rem;
-    margin: 1.5rem 0 0.5rem;
+    font-size: 1.15rem;
+    margin: 2rem 0 0.75rem;
+    color: var(--mf-blue-900);
 }
 
 a {
@@ -79,11 +98,11 @@ a {
 /* --- Layout ------------------------------------------------------------- */
 /* The bar is white with the logo on it rather than a blue band: the logo is
    the brand mark, and repeating the company name beside it in type only
-   competes with it. The blue is kept as the rule underneath. */
+   competes with it. */
 .mf-header {
     background: var(--mf-white);
-    border-bottom: 3px solid var(--mf-blue-500);
-    padding: 0.9rem 1.75rem;
+    border-bottom: 1px solid var(--mf-grey-300);
+    padding: 0.75rem 1.75rem;
     display: flex;
     align-items: center;
     gap: 2.25rem;
@@ -105,16 +124,17 @@ a {
 
 .mf-nav {
     display: flex;
-    gap: 1.5rem;
+    gap: 0.25rem 1.5rem;
     flex-wrap: wrap;
     flex: 1;
     font-size: 0.97rem;
 }
 
-.mf-nav a {
+.mf-nav a,
+.mf-nav-more summary {
     color: var(--mf-grey-600);
     text-decoration: none;
-    padding: 0.2rem 0;
+    padding: 0.35rem 0;
     border-bottom: 2px solid transparent;
 }
 
@@ -126,6 +146,43 @@ a {
 
 .mf-nav a.is-active {
     font-family: var(--mf-font-head);
+}
+
+/* The settings-like pages, so the everyday ones fit on one line. */
+.mf-nav-more {
+    position: relative;
+}
+
+.mf-nav-more summary {
+    cursor: pointer;
+}
+
+.mf-nav-more summary:hover,
+.mf-nav-more:has(.is-active) summary {
+    color: var(--mf-blue-900);
+}
+
+.mf-nav-more > div {
+    position: absolute;
+    z-index: 20;
+    top: 100%;
+    left: -0.75rem;
+    min-width: 11rem;
+    padding: 0.4rem 0;
+    background: var(--mf-white);
+    border: 1px solid var(--mf-grey-300);
+    border-radius: var(--mf-radius);
+    box-shadow: 0 6px 20px rgba(51, 56, 60, 0.14);
+}
+
+.mf-nav-more > div a {
+    display: block;
+    padding: 0.45rem 0.9rem;
+    border-bottom: 0;
+}
+
+.mf-nav-more > div a:hover {
+    background: var(--mf-blue-100);
 }
 
 /* Who is signed in, so a shared office machine says whose name is against any
@@ -147,17 +204,11 @@ a {
 }
 
 main {
-    max-width: 1100px;
-    margin: 1.5rem auto;
+    max-width: 1240px;
+    margin: 2rem auto;
     padding: 0 1.25rem 3rem;
 }
 
-/* The dashboard carries a sidebar, so it gets a wider measure than the
-   single-column pages. */
-body.mf-dash main {
-    max-width: 1200px;
-    margin: 2rem auto;
-}
 
 .mf-subtitle {
     color: var(--mf-grey-600);
@@ -184,9 +235,12 @@ body.mf-dash main {
 .mf-stat {
     background: var(--mf-white);
     border: 1px solid var(--mf-grey-300);
-    border-left: 4px solid var(--mf-blue-500);
     border-radius: var(--mf-radius);
-    padding: 0.9rem 1rem;
+    padding: 1rem 1.15rem;
+}
+
+.mf-stat-warn .mf-stat-value {
+    color: var(--mf-amber);
 }
 
 .mf-stat .mf-stat-value {
@@ -198,14 +252,26 @@ body.mf-dash main {
 
 .mf-stat .mf-stat-label {
     color: var(--mf-grey-600);
-    font-size: 0.85rem;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
+    font-size: 0.9rem;
 }
 
 /* --- Tables ------------------------------------------------------------- */
 .mf-table-wrap {
     overflow-x: auto;
+    border: 1px solid var(--mf-grey-300);
+    border-radius: var(--mf-radius);
+}
+
+.mf-table-wrap + .mf-note,
+.mf-table-card + .mf-note {
+    margin-top: 0.75rem;
+}
+
+/* The last row's rule would double up with the frame around the table. */
+.mf-table-wrap tbody:last-child tr:last-child > *,
+.mf-table-card tbody:last-child tr:last-child > *,
+.mf-table-wrap tfoot tr:last-child > * {
+    border-bottom: 0;
 }
 
 table.mf-table {
@@ -213,22 +279,24 @@ table.mf-table {
     border-collapse: collapse;
     background: var(--mf-white);
     font-size: 0.94rem;
+    font-variant-numeric: tabular-nums;
 }
 
 table.mf-table th,
 table.mf-table td {
     text-align: left;
-    padding: 0.5rem 0.7rem;
+    padding: 0.65rem 0.9rem;
     border-bottom: 1px solid var(--mf-grey-300);
     white-space: nowrap;
 }
 
 table.mf-table th {
     background: var(--mf-blue-100);
-    color: var(--mf-blue-900);
-    font-size: 0.82rem;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
+    color: var(--mf-grey-600);
+    font-size: 0.85rem;
+    line-height: 1.3;
+    vertical-align: bottom;
+    white-space: normal;
 }
 
 table.mf-table tbody tr:hover {
@@ -260,17 +328,18 @@ tfoot td {
 
 .mf-field label {
     display: block;
-    font-size: 0.85rem;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
+    font-size: 0.88rem;
     color: var(--mf-grey-600);
-    margin-bottom: 0.2rem;
+    margin-bottom: 0.25rem;
 }
 
 input[type="text"],
 input[type="password"],
 input[type="email"],
 input[type="date"],
+input[type="time"],
+input[type="number"],
+input[type="datetime-local"],
 select,
 textarea {
     width: 100%;
@@ -284,12 +353,26 @@ textarea {
     color: var(--mf-grey-900);
 }
 
+/* Date and select controls otherwise come out a few pixels apart, which shows
+   when they sit side by side in a filter row. */
+.mf-filter-row input,
+.mf-filter-row select {
+    height: 2.45rem;
+}
+
 input:focus,
 select:focus,
 textarea:focus {
     outline: 2px solid var(--mf-blue-500);
     outline-offset: 1px;
     border-color: var(--mf-blue-500);
+}
+
+a:focus-visible,
+button:focus-visible,
+summary:focus-visible {
+    outline: 2px solid var(--mf-blue-700);
+    outline-offset: 2px;
 }
 
 .mf-checkbox {
@@ -312,6 +395,7 @@ textarea:focus {
     display: inline-block;
     font-family: var(--mf-font-head);
     font-size: 0.95rem;
+    line-height: 1.4;
     padding: 0.5rem 1.1rem;
     border: 1px solid var(--mf-blue-700);
     border-radius: var(--mf-radius);
@@ -322,8 +406,12 @@ textarea:focus {
 }
 
 .mf-btn:hover {
-    background: var(--mf-blue-500);
-    border-color: var(--mf-blue-500);
+    background: var(--mf-blue-hover);
+    border-color: var(--mf-blue-hover);
+}
+
+.mf-btn[hidden] {
+    display: none;
 }
 
 .mf-btn:disabled {
@@ -335,11 +423,13 @@ textarea:focus {
 
 .mf-btn-secondary {
     background: var(--mf-white);
+    border-color: var(--mf-grey-300);
     color: var(--mf-blue-700);
 }
 
 .mf-btn-secondary:hover {
     background: var(--mf-blue-100);
+    border-color: var(--mf-blue-500);
     color: var(--mf-blue-900);
 }
 
@@ -380,10 +470,8 @@ textarea:focus {
 /* --- Badges and flashes ------------------------------------------------- */
 .mf-badge {
     display: inline-block;
-    font-size: 0.78rem;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    padding: 0.12rem 0.5rem;
+    font-size: 0.82rem;
+    padding: 0.1rem 0.6rem;
     border-radius: 999px;
     background: var(--mf-grey-100);
     color: var(--mf-grey-600);
@@ -1050,10 +1138,6 @@ dialog.mf-dialog::backdrop {
     margin-bottom: 1.75rem;
 }
 
-.mf-page-head h1 {
-    font-size: 1.9rem;
-}
-
 .mf-page-head .mf-subtitle {
     margin: 0;
 }
@@ -1446,14 +1530,14 @@ dialog.mf-dialog::backdrop {
     margin-top: 1.25rem;
     width: 100%;
     text-align: center;
-    background: var(--mf-blue-500);
-    border-color: var(--mf-blue-500);
-    color: var(--mf-white);
+    background: var(--mf-white);
+    border-color: var(--mf-white);
+    color: var(--mf-blue-900);
 }
 
 .mf-payroll .mf-btn:hover {
-    background: var(--mf-blue-700);
-    border-color: var(--mf-blue-700);
+    background: var(--mf-blue-100);
+    border-color: var(--mf-blue-100);
 }
 
 .mf-payroll-foot {
@@ -1471,8 +1555,177 @@ dialog.mf-dialog::backdrop {
     color: var(--mf-red-100);
 }
 
+/* --- Toolbars ----------------------------------------------------------- */
+.mf-toolbar {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 1rem 2rem;
+    flex-wrap: wrap;
+    margin-bottom: 1.25rem;
+}
+
+.mf-pager {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+}
+
+.mf-pager h2 {
+    margin: 0;
+    min-width: 11.5rem;
+    text-align: center;
+}
+
+.mf-downloads {
+    margin-top: 1rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--mf-grey-300);
+}
+
+/* --- Calendar ----------------------------------------------------------- */
+.mf-cal {
+    width: 100%;
+    min-width: 860px;
+    border-collapse: collapse;
+    table-layout: fixed;
+    font-variant-numeric: tabular-nums;
+}
+
+.mf-cal th,
+.mf-cal td {
+    padding: 0.5rem 0.6rem;
+    border-bottom: 1px solid var(--mf-grey-300);
+    text-align: left;
+    vertical-align: top;
+}
+
+.mf-cal td + td,
+.mf-cal tbody th + td {
+    border-left: 1px solid var(--mf-grey-300);
+}
+
+.mf-cal thead th {
+    background: var(--mf-blue-100);
+    color: var(--mf-grey-600);
+    font-size: 0.85rem;
+}
+
+.mf-cal thead th.is-today {
+    color: var(--mf-blue-700);
+}
+
+.mf-cal-month td {
+    height: 6.4rem;
+}
+
+.mf-cal-team th:first-child {
+    width: 11.5rem;
+}
+
+.mf-cal-team .mf-note {
+    font-family: var(--mf-font-body);
+    font-weight: normal;
+}
+
+.mf-cal-day.is-weekend,
+.mf-cal-day.is-outside {
+    background: var(--mf-grey-100);
+}
+
+.mf-cal-day.is-today {
+    background: var(--mf-blue-100);
+    box-shadow: inset 0 2px 0 var(--mf-blue-700);
+}
+
+.mf-cal-day.has-issue {
+    background: var(--mf-amber-100);
+}
+
+.mf-cal-date {
+    font-size: 0.85rem;
+    color: var(--mf-grey-600);
+}
+
+.mf-cal-day.is-today .mf-cal-date {
+    font-family: var(--mf-font-head);
+    color: var(--mf-blue-700);
+}
+
+.mf-cal-hours,
+.mf-cal-total b {
+    font-family: var(--mf-font-head);
+    font-weight: 600;
+    font-size: 1.08rem;
+    white-space: nowrap;
+}
+
+.mf-cal-day.is-outside .mf-cal-hours {
+    color: var(--mf-grey-600);
+}
+
+.mf-cal-bar {
+    height: 5px;
+    margin: 0.2rem 0 0.3rem;
+    border-radius: 3px;
+    background: var(--mf-grey-300);
+    overflow: hidden;
+}
+
+.mf-cal-bar span {
+    display: block;
+    height: 100%;
+    background: var(--mf-blue-500);
+}
+
+.mf-cal-bar.is-running span {
+    background: var(--mf-green);
+}
+
+.mf-cal-times {
+    font-size: 0.85rem;
+    color: var(--mf-grey-600);
+    white-space: nowrap;
+}
+
+.mf-cal-issue {
+    display: block;
+    font-size: 0.88rem;
+    color: var(--mf-amber);
+}
+
+.mf-cal-none {
+    color: var(--mf-grey-600);
+}
+
+.mf-cal .mf-cal-total {
+    width: 6.2rem;
+    text-align: right;
+}
+
+.mf-cal-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem 1.5rem;
+}
+
+.mf-swatch-warn {
+    background: var(--mf-amber);
+}
+
 /* --- Narrow screens ----------------------------------------------------- */
 @media (max-width: 1000px) {
+    /* The menu takes a line of its own under the logo and the sign-out. */
+    .mf-header {
+        gap: 0.5rem 1rem;
+        justify-content: space-between;
+    }
+
+    .mf-nav {
+        order: 3;
+        flex: 1 0 100%;
+    }
+
     .mf-dash-grid,
     .mf-dept-grid,
     .mf-presence-key,
@@ -1490,6 +1743,7 @@ dialog.mf-dialog::backdrop {
     .mf-header,
     .mf-btn-row,
     .mf-filter-row,
+    .mf-pager .mf-btn,
     dialog.mf-dialog,
     .mf-section-head .mf-btn,
     .mf-print-hide {

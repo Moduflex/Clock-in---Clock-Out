@@ -2,10 +2,15 @@
 {% block title %}Employees &mdash; {{ app_name }}{% endblock %}
 
 {% block content %}
-<h1>Employees</h1>
-<p class="mf-subtitle">{{ employees | length }} record(s)</p>
+<div class="mf-page-head">
+    <div>
+        <h1>Employees</h1>
+        <p class="mf-subtitle">{{ employees | length }} record(s)</p>
+    </div>
+    <a class="mf-btn" href="{{ url_for('admin.employee_new') }}">Add employee</a>
+</div>
 
-<div class="mf-card">
+<div class="mf-toolbar">
     <form method="get" class="mf-filter-row">
         <div class="mf-field">
             <label for="q">Search</label>
@@ -13,7 +18,6 @@
         </div>
         <button class="mf-btn" type="submit">Search</button>
         {% if query %}<a class="mf-btn mf-btn-secondary" href="{{ url_for('admin.employees') }}">Clear</a>{% endif %}
-        <a class="mf-btn" href="{{ url_for('admin.employee_new') }}">Add employee</a>
     </form>
 </div>
 
@@ -64,6 +68,8 @@
                     {% endif %}
                 </td>
                 <td>
+                    <a href="{{ url_for('admin.calendar', employee_id=employee.id) }}">Calendar</a>
+                    &middot;
                     <a href="{{ url_for('admin.employee_enrol', employee_id=employee.id) }}">Enrol</a>
                     &middot;
                     <a href="{{ url_for('admin.employee_edit', employee_id=employee.id) }}">Edit</a>

@@ -37,11 +37,14 @@
             </select>
         </div>
         <button class="mf-btn" type="submit">Show</button>
-        <a class="mf-btn"
+        <a class="mf-btn mf-btn-secondary"
            title="The four completed weeks up to {{ pay_end.strftime('%d/%m/%Y') }} — the week in progress is not paid yet"
            href="{{ url_for('admin.timesheets', start=pay_start.isoformat(), end=pay_end.isoformat(), employee_id=employee_id or '', department=department or '') }}">
             4 weeks pay
         </a>
+    </form>
+    <div class="mf-btn-row mf-downloads">
+        <span class="mf-note">Download</span>
         <a class="mf-btn"
            href="{{ url_for('admin.timesheets_master_xlsx', start=start.isoformat(), end=end.isoformat(), employee_id=employee_id or '', department=department or '') }}">
             Payroll master sheet (Excel)
@@ -58,7 +61,7 @@
            href="{{ url_for('admin.timesheets_csv', start=start.isoformat(), end=end.isoformat(), employee_id=employee_id or '', department=department or '') }}">
             Full detail (CSV)
         </a>
-    </form>
+    </div>
     {% if salaried %}
     <p class="mf-note">The payroll master sheet covers four-weekly staff only.
         {{ salaried | length }} salaried employee(s) are not on it:
@@ -118,12 +121,12 @@
                     {% endif %}
                 </td>
                 <td>{{ total.shifts }}</td>
-                <td>{{ total.hours | hoursmins }} <span class="mf-note">({{ '%.2f' | format(total.hours) }})</span></td>
-                <td>{{ total.paid_hours | hoursmins }} <span class="mf-note">({{ '%.2f' | format(total.paid_hours) }})</span></td>
-                <td><strong>{{ total.standard_hours | hoursmins }}</strong> <span class="mf-note">({{ '%.2f' | format(total.standard_hours) }})</span></td>
+                <td>{{ total.hours | hoursmins }}<br><span class="mf-note">({{ '%.2f' | format(total.hours) }})</span></td>
+                <td>{{ total.paid_hours | hoursmins }}<br><span class="mf-note">({{ '%.2f' | format(total.paid_hours) }})</span></td>
+                <td><strong>{{ total.standard_hours | hoursmins }}</strong><br><span class="mf-note">({{ '%.2f' | format(total.standard_hours) }})</span></td>
                 <td>
                     {% if total.overtime_hours %}
-                    <strong>{{ total.overtime_hours | hoursmins }}</strong> <span class="mf-note">({{ '%.2f' | format(total.overtime_hours) }})</span>
+                    <strong>{{ total.overtime_hours | hoursmins }}</strong><br><span class="mf-note">({{ '%.2f' | format(total.overtime_hours) }})</span>
                     {% else %}
                     &mdash;
                     {% endif %}

@@ -7,6 +7,7 @@ import datetime as dt
 from flask import (
     Blueprint,
     Response,
+    abort,
     current_app,
     flash,
     jsonify,
@@ -47,7 +48,7 @@ from ..models import (
     WorkingWeek,
     visible_employee_clause,
 )
-from ..services import attendance
+from ..services import attendance, clock_calendar
 from ..services import dashboard as dashboard_service
 from ..services.enrolment import enrol_employee, remove_enrolment
 from ..services.payrates import PayRateError, parse_rate, rate_text
@@ -61,6 +62,7 @@ from ..services.recognition import get_index
 from ..services.timesheet import (
     build_timesheet,
     default_range,
+    get_default_pattern,
     get_timezone,
     is_whole_weeks,
     list_departments,
@@ -309,6 +311,62 @@ def dashboard():
 
 
 # --------------------------------------------------------------------------
+# Calendar
+# --------------------------------------------------------------------------
+@bp.get("/calendar")
+def calendar():
+    """Clocked hours day by day: a week for everybody, or a month for one person."""
+    tz = _tz()
+    today = dt.datetime.now(tz).date()
+    day = _parse_date(request.args.get("day"), today)
+    if not 2000 <= day.year <= 2100:  # stepping past date.min/max would raise
+        day = today
+    department = (request.args.get("department") or "").strip() or None
+    raw_employee = request.args.get("employee_id") or ""
+
+    employees = db.session.scalars(
+        select(Employee)
+        .where(visible_employee_clause())
+        .order_by(Employee.last_name, Employee.first_name)
+    ).all()
+    context = {
+        "day": day,
+        "today": today,
+        "department": department,
+        "departments": list_departments(),
+        "employees": employees,
+    }
+
+    if raw_employee:
+        employee = next((e for e in employees if str(e.id) == raw_employee), None)
+        if employee is None:
+            abort(404)
+        month = clock_calendar.month_calendar(employee, day, tz)
+        return render_template(
+            "admin/calendar.html",
+            employee=employee,
+            month=month,
+            heading=month.start.strftime("%B %Y"),
+            previous=clock_calendar.previous_month(day),
+            following=clock_calendar.next_month(day),
+            range_start=month.weeks[0].days[0].date,
+            range_end=month.weeks[-1].days[-1].date,
+            **context,
+        )
+
+    monday, sunday = week_start(day), week_end(day)
+    return render_template(
+        "admin/calendar.html",
+        employee=None,
+        rows=clock_calendar.team_week(day, tz, department=department),
+        heading=f"{monday.day} {monday:%b} \u2013 {sunday.day} {sunday:%b %Y}",
+        previous=day - dt.timedelta(days=7),
+        following=day + dt.timedelta(days=7),
+        **context,
+    )
+
+
+# --------------------------------------------------------------------------
 # Absence
 # --------------------------------------------------------------------------
 @bp.get("/absence")
@@ -462,6 +520,9 @@ def employee_detail(employee_id: int):
         ),
         finger_positions=FINGER_POSITIONS,
         clocked_in=attendance.is_clocked_in(employee.id),
+        month=clock_calendar.month_calendar(
+            employee, dt.datetime.now(_tz()).date(), _tz()
+        ),
     )
 
 
@@ -933,6 +994,27 @@ def working_week_delete(week_id: int):
 # --------------------------------------------------------------------------
 # Corrections
 # --------------------------------------------------------------------------
+def _usual_time(
+    employee_id: int | None, direction: str | None, raw_day: str | None
+) -> dt.datetime | None:
+    """When somebody's shift starts or ends on a day, as a first guess to correct.
+
+    The current time would be a worse one: saved without a second look it puts a
+    clock-out at whatever o'clock the office happened to be fixing it. The shift
+    end is what payroll already assumes for a missing clock-out.
+    """
+    employee = db.session.get(Employee, employee_id) if employee_id else None
+    pattern = (employee.shift_pattern or get_default_pattern()) if employee else None
+    day = _parse_date(raw_day, dt.date.min)
+    if pattern is None or not 2000 <= day.year <= 2100:
+        return None
+    if direction == DIRECTION_OUT:
+        if pattern.crosses_midnight:
+            day += dt.timedelta(days=1)
+        return dt.datetime.combine(day, pattern.end_time)
+    return dt.datetime.combine(day, pattern.start_time)
+
+
 @bp.route("/events/manual", methods=["GET", "POST"])
 def event_manual():
     form = ManualEventForm()
@@ -965,8 +1047,17 @@ def event_manual():
         )
         return redirect(url_for("admin.employee_detail", employee_id=employee.id))
 
+    if request.method == "GET":
+        # A missed scan on the calendar links here with what it already knows.
+        # The time is only a first guess, for a person to put right.
+        form.employee_id.data = request.args.get("employee_id", type=int)
+        if request.args.get("direction") in DIRECTIONS:
+            form.direction.data = request.args["direction"]
     if not form.occurred_at.data:
-        form.occurred_at.data = dt.datetime.now(_tz()).strftime("%Y-%m-%d %H:%M")
+        moment = _usual_time(
+            form.employee_id.data, form.direction.data, request.args.get("day")
+        ) or dt.datetime.now(_tz())
+        form.occurred_at.data = moment.strftime("%Y-%m-%d %H:%M")
     return render_template("admin/event_manual.html", form=form)
 
 

@@ -1,0 +1,126 @@
+{% extends "base.html" %}
+{% import "admin/_calendar.html" as cal with context %}
+{% block title %}Calendar &mdash; {{ app_name }}{% endblock %}
+
+{% macro view_url(day) -%}
+{%- if employee -%}{{ url_for('admin.calendar', employee_id=employee.id, day=day.isoformat()) }}
+{%- else -%}{{ url_for('admin.calendar', department=department, day=day.isoformat()) }}
+{%- endif -%}
+{%- endmacro %}
+
+{% block content %}
+<div class="mf-page-head">
+    <div>
+        <h1>{{ employee.full_name if employee else 'Calendar' }}</h1>
+        <p class="mf-subtitle">
+            {% if employee %}<a href="{{ url_for('admin.calendar', day=day.isoformat()) }}">Everyone</a>
+            &middot; {{ employee.payroll_ref }}{% if employee.department %} &middot; {{ employee.department }}{% endif %}
+            {% else %}How long each person was clocked in, day by day{% endif %}</p>
+    </div>
+    {% if employee %}
+    <div class="mf-btn-row mf-print-hide">
+        <a class="mf-btn mf-btn-secondary" href="{{ url_for('admin.employee_detail', employee_id=employee.id) }}">Employee record</a>
+        <a class="mf-btn mf-btn-secondary" href="{{ url_for('admin.timesheets', employee_id=employee.id, start=range_start.isoformat(), end=range_end.isoformat()) }}">Paid hours</a>
+    </div>
+    {% endif %}
+</div>
+
+<div class="mf-toolbar">
+    <div class="mf-pager">
+        <a class="mf-btn mf-btn-secondary" href="{{ view_url(previous) }}"
+           aria-label="Previous {{ 'month' if employee else 'week' }}">&lsaquo;</a>
+        <h2>{{ heading }}</h2>
+        <a class="mf-btn mf-btn-secondary" href="{{ view_url(following) }}"
+           aria-label="Next {{ 'month' if employee else 'week' }}">&rsaquo;</a>
+        <a class="mf-btn mf-btn-secondary" href="{{ view_url(today) }}">{{ 'This month' if employee else 'This week' }}</a>
+    </div>
+    <form method="get" class="mf-filter-row" data-auto-submit>
+        <input type="hidden" name="day" value="{{ day.isoformat() }}">
+        <div class="mf-field">
+            <label for="employee_id">Employee</label>
+            <select id="employee_id" name="employee_id">
+                <option value="">Everyone</option>
+                {% for person in employees %}
+                <option value="{{ person.id }}" {% if employee and employee.id == person.id %}selected{% endif %}>
+                    {{ person.last_name }}, {{ person.first_name }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        {% if not employee %}
+        <div class="mf-field">
+            <label for="department">Department</label>
+            <select id="department" name="department">
+                <option value="">All departments</option>
+                {% for dept in departments %}
+                <option value="{{ dept }}" {% if department == dept %}selected{% endif %}>{{ dept }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        {% endif %}
+        <button class="mf-btn" type="submit">Show</button>
+    </form>
+</div>
+
+{% if employee %}
+<div class="mf-grid">
+    <div class="mf-stat">
+        <div class="mf-stat-value">{{ month.totals.hours | hoursmins }}</div>
+        <div class="mf-stat-label">Clocked in {{ month.start.strftime('%B') }}</div>
+    </div>
+    <div class="mf-stat">
+        <div class="mf-stat-value">{{ month.totals.days_worked }}</div>
+        <div class="mf-stat-label">Days in</div>
+    </div>
+    <div class="mf-stat">
+        <div class="mf-stat-value">{{ month.totals.average | hoursmins }}</div>
+        <div class="mf-stat-label">Average per day in</div>
+    </div>
+    <div class="mf-stat {{ 'mf-stat-warn' if month.totals.issues else '' }}">
+        <div class="mf-stat-value">{{ month.totals.issues }}</div>
+        <div class="mf-stat-label">Missed scans</div>
+    </div>
+</div>
+{{ cal.month_grid(month, employee) }}
+{% elif rows %}
+<div class="mf-table-card">
+    <table class="mf-cal mf-cal-team">
+        <caption class="mf-visually-hidden">Hours clocked in by each employee, {{ heading }}</caption>
+        <thead>
+            <tr>
+                <th scope="col">Employee</th>
+                {% for column in rows[0].days %}
+                <th scope="col" class="{{ 'is-today' if column.is_today else '' }}">{{ column.date.strftime('%a') }} {{ column.date.day }}</th>
+                {% endfor %}
+                <th scope="col" class="mf-cal-total">Week</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for row in rows %}
+            <tr>
+                <th scope="row">
+                    <a href="{{ url_for('admin.calendar', employee_id=row.employee.id, day=day.isoformat()) }}">{{ row.employee.full_name }}</a>
+                    <div class="mf-note">{{ row.employee.department or '' }}</div>
+                </th>
+                {% for column in row.days %}
+                <td class="{{ cal.day_class(column) }}">{{ cal.day_body(column, row.employee) }}</td>
+                {% endfor %}
+                <td class="mf-cal-total">
+                    {% if row.totals.hours %}<b>{{ row.totals.hours | hoursmins }}</b>{% else %}<span class="mf-cal-none">&ndash;</span>{% endif %}
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% else %}
+<div class="mf-card"><p class="mf-empty">No active employees{% if department %} in {{ department }}{% endif %}.</p></div>
+{% endif %}
+
+<p class="mf-note mf-cal-legend">
+    <span><i class="mf-swatch mf-swatch-left"></i>Clocked in and out</span>
+    <span><i class="mf-swatch mf-swatch-on-site"></i>Clocked in now, time so far</span>
+    <span><i class="mf-swatch mf-swatch-warn"></i>Missed scan, not counted &mdash; select it to correct</span>
+</p>
+<p class="mf-note">These are clocked hours, breaks included, not paid hours. A night shift is
+    shown on the day it started. Times are in {{ timezone_name }}.</p>
+{% endblock %}

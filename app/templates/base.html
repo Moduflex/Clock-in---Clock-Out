@@ -7,9 +7,11 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='css/moduflex.css') }}">
 </head>
 <body class="{% block body_class %}{% endblock %}">
-{% macro nav_link(endpoint, label) %}
-<a href="{{ url_for(endpoint) }}"
-   class="{{ 'is-active' if request.endpoint == endpoint else '' }}">{{ label }}</a>
+{# *prefix* keeps the section lit on its sub-pages: an employee's record is still
+   "Employees" to whoever is looking for the way back. #}
+{% macro nav_link(endpoint, label, prefix=None) %}
+{% set active = request.endpoint == endpoint or (prefix and (request.endpoint or '').startswith(prefix)) %}
+<a href="{{ url_for(endpoint) }}"{% if active %} class="is-active" aria-current="page"{% endif %}>{{ label }}</a>
 {% endmacro %}
 
 {% block header %}
@@ -19,15 +21,21 @@
              alt="{{ app_name }}">
     </a>
     {% if current_user.is_authenticated %}
-    <nav class="mf-nav">
+    <nav class="mf-nav" aria-label="Main">
         {{ nav_link('admin.dashboard', 'Dashboard') }}
-        {{ nav_link('admin.employees', 'Employees') }}
-        {{ nav_link('admin.absence', 'Absence') }}
+        {{ nav_link('admin.calendar', 'Calendar') }}
         {{ nav_link('admin.timesheets', 'Timesheets') }}
-        {{ nav_link('admin.shifts', 'Shifts &amp; hours' | safe) }}
+        {{ nav_link('admin.absence', 'Absence') }}
+        {{ nav_link('admin.employees', 'Employees', 'admin.employee') }}
         {{ nav_link('admin.event_manual', 'Manual entry') }}
-        {{ nav_link('admin.camera_check', 'Camera check') }}
-        {{ nav_link('kiosk.index', 'Kiosk') }}
+        <details class="mf-nav-more">
+            <summary>More</summary>
+            <div>
+                {{ nav_link('admin.shifts', 'Shifts &amp; hours' | safe, 'admin.shift') }}
+                {{ nav_link('admin.camera_check', 'Camera check') }}
+                {{ nav_link('kiosk.index', 'Kiosk') }}
+            </div>
+        </details>
     </nav>
     <div class="mf-header-user">
         <span class="mf-note">Signed in as
@@ -53,6 +61,9 @@
     {% block content %}{% endblock %}
 </main>
 
+{% if current_user.is_authenticated %}
+<script src="{{ url_for('static', filename='js/admin.js') }}" defer></script>
+{% endif %}
 {% block scripts %}{% endblock %}
 </body>
 </html>

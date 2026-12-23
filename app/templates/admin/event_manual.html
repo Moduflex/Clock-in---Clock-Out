@@ -23,8 +23,9 @@
 
         <div class="mf-field">
             {{ form.occurred_at.label }}
-            {{ form.occurred_at(placeholder="2026-08-19 07:30") }}
-            <p class="mf-note">Local time ({{ timezone_name }}). Format YYYY-MM-DD HH:MM.</p>
+            {{ form.occurred_at(type="datetime-local") }}
+            <p class="mf-note">Local time ({{ timezone_name }}). A time filled in for you is only their usual
+                shift time, so check it before saving.</p>
             {% for error in form.occurred_at.errors %}<div class="mf-error">{{ error }}</div>{% endfor %}
         </div>
 

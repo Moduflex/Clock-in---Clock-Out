@@ -1,0 +1,65 @@
+{# Shared by the calendar page and the employee page, so a day looks the same
+   wherever it is shown. #}
+
+{% macro day_body(day, employee) %}
+{% if day.has_time %}
+<div class="mf-cal-hours">{{ day.hours | hoursmins }}</div>
+<div class="mf-cal-bar{{ ' is-running' if day.running else '' }}"><span style="width: {{ day.bar_percent }}%"></span></div>
+{% endif %}
+{% for stint in day.stints %}
+{% if stint.issue %}
+{% if stint.missing %}
+<a class="mf-cal-issue"
+   title="Add the missing entry"
+   href="{{ url_for('admin.event_manual', employee_id=employee.id, direction=stint.missing, day=day.date.isoformat()) }}">
+    {{ stint.issue }}</a>
+{% else %}
+<a class="mf-cal-issue" href="{{ url_for('admin.employee_detail', employee_id=employee.id) }}#entries">{{ stint.issue }}</a>
+{% endif %}
+{% endif %}
+<div class="mf-cal-times">
+    {{- stint.start.strftime('%H:%M') if stint.start else '?' }}&ndash;
+    {{- 'now' if stint.running else stint.end.strftime('%H:%M') if stint.end else '?' -}}
+</div>
+{% endfor %}
+{% if not day.stints and not day.is_future %}<span class="mf-cal-none">&ndash;</span>{% endif %}
+{% endmacro %}
+
+{% macro day_class(day) -%}
+mf-cal-day
+{%- if day.is_today %} is-today{% endif %}
+{%- if day.is_outside %} is-outside{% endif %}
+{%- if day.is_future %} is-future{% endif %}
+{%- if day.date.weekday() > 4 %} is-weekend{% endif %}
+{%- if day.issues %} has-issue{% endif %}
+{%- endmacro %}
+
+{% macro month_grid(month, employee) %}
+<div class="mf-table-card">
+    <table class="mf-cal mf-cal-month">
+        <caption class="mf-visually-hidden">Hours clocked in by {{ employee.full_name }},
+            {{ month.start.strftime('%B %Y') }}</caption>
+        <thead>
+            <tr>
+                {% for name in ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] %}<th scope="col">{{ name }}</th>{% endfor %}
+                <th scope="col" class="mf-cal-total">Week</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for week in month.weeks %}
+            <tr>
+                {% for day in week.days %}
+                <td class="{{ day_class(day) }}">
+                    <div class="mf-cal-date">{{ day.date.day }}{% if day.is_outside %} {{ day.date.strftime('%b') }}{% endif %}</div>
+                    {{ day_body(day, employee) }}
+                </td>
+                {% endfor %}
+                <td class="mf-cal-total">
+                    {% if week.totals.hours %}<b>{{ week.totals.hours | hoursmins }}</b>{% else %}<span class="mf-cal-none">&ndash;</span>{% endif %}
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% endmacro %}

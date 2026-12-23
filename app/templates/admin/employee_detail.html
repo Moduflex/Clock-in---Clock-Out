@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "admin/_calendar.html" as cal with context %}
 {% block title %}{{ employee.full_name }} &mdash; {{ app_name }}{% endblock %}
 
 {% block content %}
@@ -33,6 +34,12 @@
         {% endif %}
     </p>
 </div>
+
+<div class="mf-section-head">
+    <h2>{{ month.start.strftime('%B %Y') }}: {{ month.totals.hours | hoursmins }} clocked in</h2>
+    <a href="{{ url_for('admin.calendar', employee_id=employee.id) }}">Other months</a>
+</div>
+{{ cal.month_grid(month, employee) }}
 
 <h2>Pay and hours</h2>
 <div class="mf-card">
@@ -171,7 +178,7 @@
     </p>
 </div>
 
-<h2>Recent entries</h2>
+<h2 id="entries">Recent entries</h2>
 {% if events %}
 <div class="mf-table-wrap">
     <table class="mf-table">
