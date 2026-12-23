@@ -68,6 +68,8 @@ from ..services.timesheet import (
     get_timezone,
     is_whole_weeks,
     list_departments,
+    local_day_bounds,
+    rules_for,
     summarise,
     to_csv,
     to_local,
@@ -1019,18 +1021,35 @@ def _usual_time(
 
     The current time would be a worse one: saved without a second look it puts a
     clock-out at whatever o'clock the office happened to be fixing it. The shift
-    end is what payroll already assumes for a missing clock-out.
+    end is what payroll already assumes for a missing clock-out - the shift they
+    were on that day, even if they have been moved to another one since.
+
+    *raw_day* is the day of the scan that was made, so on a night shift the one
+    that was missed is the other side of midnight from it.
     """
     employee = db.session.get(Employee, employee_id) if employee_id else None
-    pattern = (employee.shift_pattern or get_default_pattern()) if employee else None
     day = _parse_date(raw_day, dt.date.min)
-    if pattern is None or not 2000 <= day.year <= 2100:
+    if employee is None or not 2000 <= day.year <= 2100:
         return None
+
+    first, last = local_day_bounds(day, _tz())
+    clockings = db.session.scalars(
+        select(AttendanceEvent)
+        .where(
+            AttendanceEvent.employee_id == employee.id,
+            AttendanceEvent.is_voided.is_(False),
+            AttendanceEvent.occurred_at >= first,
+            AttendanceEvent.occurred_at < last,
+        )
+        .order_by(AttendanceEvent.occurred_at, AttendanceEvent.id)
+    ).all()
+    rules = rules_for(*clockings, fallback=employee.shift_pattern or get_default_pattern())
+    if rules is None:
+        return None
+    overnight = dt.timedelta(days=1 if rules.crosses_midnight else 0)
     if direction == DIRECTION_OUT:
-        if pattern.crosses_midnight:
-            day += dt.timedelta(days=1)
-        return dt.datetime.combine(day, pattern.end_time)
-    return dt.datetime.combine(day, pattern.start_time)
+        return dt.datetime.combine(day + overnight, rules.end_time)
+    return dt.datetime.combine(day - overnight, rules.start_time)
 
 
 @bp.route("/events/manual", methods=["GET", "POST"])

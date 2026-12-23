@@ -99,6 +99,7 @@
             <tr>
                 <th scope="row">
                     <a href="{{ url_for('admin.calendar', employee_id=row.employee.id, day=day.isoformat()) }}">{{ row.employee.full_name }}</a>
+                    {% if not row.employee.is_active %}<span class="mf-badge mf-badge-danger" title="No longer active, but clocked in this week">Inactive</span>{% endif %}
                     <div class="mf-note">{{ row.employee.department or '' }}</div>
                 </th>
                 {% for column in row.days %}

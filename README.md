@@ -483,6 +483,7 @@ connection.
 
 - **Everyone** is a Monday&ndash;Sunday week, one row per active employee. People with
   nothing recorded stay on it, because a blank row is often what is being looked for.
+  A leaver stays on the weeks they clocked in, marked **Inactive**.
 - **One person** is a full month with a total for each week. Pick them from the
   list or select their name; the current month is also on their employee page.
 
@@ -495,8 +496,9 @@ These are clocked hours, breaks included. Paid hours, with the shift band,
 | Green bar, "now" | Still on site. The time so far is included in the totals. |
 | Amber | A missed scan. It adds nothing to the totals; select it to open Manual entry with the person, date, direction and usual shift time filled in. |
 
-An open clock-in counts as "still on site" for 16 hours, then as a missed
-clock-out. A night shift is shown on the day it started.
+What counts as a missed clock-out is the same rule the kiosk and the timesheet
+use: older than `MAX_SHIFT_HOURS` (16), or from an earlier day on a shift that
+does not run overnight. A night shift is shown on the day it started.
 
 ---
 

@@ -9,7 +9,8 @@ Three things a plain sum of the log would get wrong are handled here:
 
 * somebody on site now has no clock-out yet, so their time so far is counted
   and marked as still running;
-* a forgotten clock-out has no honest length, so it adds nothing and is flagged;
+* a forgotten clock-out has no honest length, so it adds nothing and is flagged.
+  What counts as forgotten is the timesheet's rule, not a second one kept here;
 * a night shift belongs to the day it started, so the log is read a day past
   each end of the range - otherwise a shift crossing the edge of the month
   would look like two missed scans.
@@ -28,14 +29,14 @@ from ..models import AttendanceEvent, Employee, utcnow, visible_employee_clause
 from .timesheet import (
     WEEK_LENGTH,
     Shift,
+    active_or_clocked,
+    clock_in_is_stale,
+    get_default_pattern,
     local_range_bounds,
     pair_events,
     week_end,
     week_start,
 )
-
-#: An open clock-in older than this is a forgotten clock-out, not a long day.
-MAX_RUNNING_HOURS = 16
 
 #: Hours that fill the bar in a day cell. A scale for the eye, not a limit.
 FULL_BAR_HOURS = 12
@@ -137,10 +138,15 @@ def _stint(shift: Shift, now: dt.datetime) -> Stint:
     if shift.clock_in is None:
         return Stint(start, end, 0.0, issue="No clock-in", missing="in")
     if shift.clock_out is None:
-        elapsed = (now - shift.clock_in.occurred_at).total_seconds() / 3600.0
+        began = shift.clock_in.occurred_at
         # "Still clocked in" is what pair_events calls the last open entry; an
         # open entry followed by another clock-in is over, however recent.
-        if shift.issue == "Still clocked in" and 0 <= elapsed <= MAX_RUNNING_HOURS:
+        if (
+            shift.issue == "Still clocked in"
+            and began <= now
+            and not clock_in_is_stale(began, now, shift.tz, shift.pattern)
+        ):
+            elapsed = (now - began).total_seconds() / 3600.0
             return Stint(start, end, round(elapsed, 2), running=True)
         return Stint(start, end, 0.0, issue="No clock-out", missing="out")
     if shift.duration is None:
@@ -178,14 +184,17 @@ def _days_by_employee(
         for event in rows:
             events[event.employee_id].append(event)
 
+    default_pattern = get_default_pattern()
     result: dict[int, list[Day]] = {}
     for employee in employees:
+        # Only clockings from before shifts were stored on them fall back to this.
+        pattern = employee.shift_pattern or default_pattern
         days = [
             Day(date, is_today=date == today, is_future=date > today)
             for date in (start + one_day * n for n in range((end - start).days + 1))
         ]
         by_date = {day.date: day for day in days}
-        for shift in pair_events(employee, events[employee.id], tz):
+        for shift in pair_events(employee, events[employee.id], tz, pattern=pattern):
             day = by_date.get(shift.date) if shift.date else None
             if day is not None:
                 day.stints.append(_stint(shift, now))
@@ -220,11 +229,13 @@ def team_week(
     """The week containing *day* for every active employee, by surname.
 
     People with nothing recorded are kept: an empty row is the answer to "was
-    anybody missing", and dropping it would hide exactly that.
+    anybody missing", and dropping it would hide exactly that. A leaver is kept
+    for the weeks they clocked in, as they are on the timesheet.
     """
+    first, last = local_range_bounds(week_start(day), week_end(day), tz)
     stmt = (
         select(Employee)
-        .where(Employee.is_active.is_(True), visible_employee_clause())
+        .where(active_or_clocked(first, last), visible_employee_clause())
         .order_by(Employee.last_name, Employee.first_name)
     )
     if department:
