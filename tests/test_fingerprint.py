@@ -8,6 +8,8 @@ as a face scan.
 
 from __future__ import annotations
 
+import datetime as dt
+
 from app.models import DIRECTION_IN, METHOD_FINGER, AttendanceEvent, FingerprintCredential
 from app.services import attendance
 
@@ -55,10 +57,25 @@ def test_registered_finger_clocks_in_then_out(client, db):
     assert event.direction == DIRECTION_IN
     assert event.device_label == READER
 
-    # The next scan alternates, exactly as a face scan would.
-    db.session.query(AttendanceEvent).one().occurred_at  # touch, no change
+    # A minute later the next scan alternates, exactly as a face scan would.
+    event.occurred_at -= dt.timedelta(minutes=1)
+    db.session.commit()
     second = _scan(client, 7, direction="out")
     assert second.json["direction"] == "out"
+    assert second.json["recorded"] is True
+
+
+def test_a_finger_cannot_clock_out_seconds_after_clocking_in(client, db):
+    """KIOSK_MIN_CLOCK_OUT_SECONDS applies to the reader like every kiosk path."""
+    employee = make_employee(db)
+    _register(db, employee, 7)
+    _scan(client, 7)
+
+    second = _scan(client, 7, direction="out")
+    assert second.json["recorded"] is False
+    assert second.json["direction"] == "in"
+    assert "already clocked in" in second.json["message"].lower()
+    assert db.session.query(AttendanceEvent).count() == 1
 
 
 def test_scan_stamps_when_the_slot_was_last_used(db, client):

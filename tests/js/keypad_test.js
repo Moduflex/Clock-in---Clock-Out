@@ -213,7 +213,6 @@ global.KIOSK_CONFIG = {
   autoFrames: 2,
   frameGapMs: 300,
   captureMaxWidth: 960,
-  requireDeparture: true,
   departureMs: 900,
   rearmSeconds: 30,
   latchedPollMs: 1500,

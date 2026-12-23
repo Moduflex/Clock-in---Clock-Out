@@ -65,18 +65,26 @@
     var backoffUntil = 0;          /* set when the server rate-limits us */
     var lastPersonId = null;       /* suppress immediate re-scan of one person */
     var lastPersonAt = 0;
-    /* Set after any resolved automatic outcome. While it is true the kiosk will
-     * not offer another automatic entry, however long somebody stands there. It
-     * clears only once the scene has read empty for AUTO_DEPARTURE_MS.
+    /* Everybody clocked (or cancelled) since the scene was last empty, mapped to
+     * when the camera last recognised them. Nobody in here is offered another
+     * automatic entry while they are still being recognised, however long they
+     * stand there: staying at the kiosk after clocking IN must never turn into a
+     * "Clocking OUT" countdown.
      *
      * This is what makes the kiosk a toggle. Gating on elapsed time instead
      * either blocks genuine clocking out (a long interval) or clocks a
      * stationary person in and straight back out (a short one). Gating on
      * absence matches what people actually expect: you are clocked when you
-     * arrive, and not clocked again until you have been away. */
-    /* Who must leave before *they* can be clocked again. Per person on purpose:
-     * "Sam has just clocked, so do not clock Sam again yet" must not be read as
-     * "nobody may clock", which is what stalled a queue. */
+     * arrive, and not clocked again until you have been away.
+     *
+     * Per person on purpose: "Sam has just clocked, so do not clock Sam again
+     * yet" must not be read as "nobody may clock", which is what stalled a
+     * queue. Released by leaving - the scene reading empty, or the server seeing
+     * no face - or, where the camera can never see an empty scene, by going
+     * unrecognised for AUTO_REARM_SECONDS. See heldBack(). */
+    var stillHere = {};
+    /* The most recent of them, which sets the slower polling rate and the
+     * debug overlay. */
     var awaitingDeparture = false;
     var latchedPersonId = null;
     var resultUntil = 0;
@@ -89,22 +97,21 @@
     var lastMotion = null;
 
     var RESULT_SECONDS = 6;
-    /* With departure gating off (the default) this is the ONLY thing stopping two
-     * overlapping polls of one sighting producing two entries. It must stay at
-     * least as long as a capture plus the countdown, or the same face gets
-     * clocked twice for a single approach. */
+    /* Stops two overlapping polls of one sighting producing two countdowns, in
+     * the moment before the first one's outcome holds the person back. It must
+     * stay at least as long as a capture plus the countdown. */
     var REPEAT_SUPPRESS_MS = 2000;
     /* Hands-free capture is deliberately leaner than a button press: two frames
      * instead of three. Capture time dominates how long somebody waits for their
      * name to appear, far more than the recognition itself does. */
     var AUTO_FRAMES = config.autoFrames || 2;
     var FRAME_GAP_MS = config.frameGapMs || 300;
-    var REQUIRE_DEPARTURE = config.requireDeparture !== false;
     var DEPARTURE_MS = config.departureMs || 900;
     /* Backstop for the case where the camera can never see an empty scene - a
-     * kiosk facing a desk, or a doorway that is never clear. Without it,
-     * departure gating fails closed: clocks once, then nothing, with no
-     * explanation. 0 disables the fallback. */
+     * doorway that is never clear, or a poster it keeps seeing. Somebody held
+     * back who has gone unrecognised for this long counts as gone. Measured
+     * from when they were last recognised, never from when they clocked, so a
+     * person still standing there is never released by it. 0 disables it. */
     var REARM_MS = (config.rearmSeconds === 0 ? 0 : (config.rearmSeconds || 30)) * 1000;
     var LATCHED_POLL_MS = config.latchedPollMs || 1500;
     /* How long after a clock the kiosk keeps polling at full rate, to serve the
@@ -152,13 +159,10 @@
             return;
         }
         var latch = awaitingDeparture
-            ? "LATCHED (" +
-              (REARM_MS
-                  ? Math.max(0, Math.ceil((REARM_MS - (Date.now() - latchedAt)) / 1000)) +
-                    "s to auto re-arm"
-                  : "departure only") +
-              ")"
+            ? "LATCHED until they leave" +
+              (REARM_MS ? " (or " + REARM_MS / 1000 + "s unrecognised)" : "")
             : "armed";
+        var held = Object.keys(stillHere);
         debugEl.textContent = [
             "state        " + state,
             "presence     " +
@@ -172,6 +176,7 @@
                 latch +
                 (latchedPersonId === null ? "" : " person#" + latchedPersonId) +
                 "  [last re-arm: " + lastRearmReason + "]",
+            "held back    " + (held.length ? "person#" + held.join(", person#") : "nobody"),
             "last reply   " +
                 lastCode +
                 (lastMotion === null ? "" : "   (motion " + lastMotion + ")"),
@@ -209,7 +214,7 @@
     function showIdle() {
         state = STATE.IDLE;
         pending = null;
-        cancelBtn.hidden = true;
+        showCancel(false);
         resultUntil = 0;
         missStreak = 0;
         setResult(
@@ -232,15 +237,11 @@
     function showResultFor(seconds, personId) {
         state = STATE.IDLE;
         pending = null;
-        cancelBtn.hidden = true;
+        showCancel(false);
         resultUntil = Date.now() + (seconds || RESULT_SECONDS) * 1000;
 
-        if (REQUIRE_DEPARTURE && personId !== null && personId !== undefined) {
-            awaitingDeparture = true;
-            latchedPersonId = personId;
-            absentSince = 0;
-            latchedAt = Date.now();
-            noFaceRuns = 0;
+        if (personId !== null && personId !== undefined) {
+            holdBack(personId);
         }
 
         clearTimer("countdown");
@@ -258,8 +259,45 @@
         }, (seconds || RESULT_SECONDS) * 1000);
     }
 
+    /* Cancel takes the Scan button's place while a countdown runs, rather than
+     * appearing as an extra row: the panel above the keys has no height to
+     * spare, and that extra row squeezed the countdown until the top of the
+     * person's name was cut off. Scan has nothing to do during a countdown;
+     * Clock in / Clock out stay available for a deliberate choice. */
+    function showCancel(on) {
+        cancelBtn.hidden = !on;
+        scanBtn.hidden = on;
+    }
+
     function resultOnScreen() {
         return Date.now() < resultUntil;
+    }
+
+    /* Somebody has just clocked (or cancelled): do not offer them another
+     * automatic entry until they have left. */
+    function holdBack(personId) {
+        stillHere[personId] = Date.now();
+        awaitingDeparture = true;
+        latchedPersonId = personId;
+        absentSince = 0;
+        latchedAt = Date.now();
+        noFaceRuns = 0;
+    }
+
+    /* Is *personId* still standing here since they last clocked? Seeing them
+     * again counts as them still being here, so it renews the hold: only going
+     * unrecognised for REARM_MS releases somebody the scene cannot show leaving. */
+    function heldBack(personId) {
+        var seen = stillHere[personId];
+        if (seen === undefined) {
+            return false;
+        }
+        if (REARM_MS > 0 && Date.now() - seen >= REARM_MS) {
+            delete stillHere[personId];
+            return false;
+        }
+        stillHere[personId] = Date.now();
+        return true;
     }
 
     function clearTimer(which) {
@@ -427,7 +465,7 @@
                         /* The server is the reliable judge of whether anybody is
                          * in front of the camera, so this is how a departure gets
                          * confirmed even when the presence check disagrees. */
-                        if (awaitingDeparture) {
+                        if (holding()) {
                             noFaceRuns += 1;
                             if (noFaceRuns >= NO_FACE_TO_REARM) {
                                 rearm("no face");
@@ -451,9 +489,25 @@
 
                 noFaceRuns = 0;
 
+                if (data.code === "just_clocked") {
+                    /* Clocked in seconds ago: the server will not offer a
+                     * clock-out yet (KIOSK_MIN_CLOCK_OUT_SECONDS). Leave the
+                     * "Clocked in" result up and say so underneath. Being seen
+                     * also renews their hold, if they have one. */
+                    if (data.employee) {
+                        heldBack(data.employee.id);
+                    }
+                    if (!resultOnScreen()) {
+                        hint.textContent = data.message || "Already clocked in";
+                    }
+                    return;
+                }
+
                 if (data.code === "pending" && data.confirm_token) {
-                    /* The latched person must leave before being clocked again. */
-                    if (awaitingDeparture && data.employee.id === latchedPersonId) {
+                    /* Somebody who has just clocked must leave before being
+                     * clocked again, or a person standing at the kiosk after
+                     * clocking IN is offered a clock-OUT. */
+                    if (heldBack(data.employee.id)) {
                         if (!resultOnScreen()) {
                             hint.textContent = "All set - step away from the camera";
                         }
@@ -495,7 +549,7 @@
 
         var remaining = typeof data.confirm_seconds === "number" ? data.confirm_seconds : 4;
         var verb = data.direction === "in" ? "Clocking IN" : "Clocking OUT";
-        cancelBtn.hidden = false;
+        showCancel(true);
 
         function paint() {
             setResult(
@@ -553,7 +607,7 @@
     function abandonPending() {
         clearTimer("countdown");
         pending = null;
-        cancelBtn.hidden = true;
+        showCancel(false);
     }
 
     function cancelPending() {
@@ -561,16 +615,19 @@
             return;
         }
         var name = pending && pending.employee ? pending.employee.first_name : "";
+        var cancelledId = pending && pending.employee ? pending.employee.id : null;
         /* Remember who was cancelled. Without this they count as "somebody new"
          * to the latched watcher, which re-arms and clocks them anyway. */
-        if (pending && pending.employee) {
-            lastPersonId = pending.employee.id;
+        if (cancelledId !== null) {
+            lastPersonId = cancelledId;
             lastPersonAt = Date.now();
         }
         abandonPending();
         setResult("", "Cancelled", name ? "Nothing recorded, " + name + "." : "Nothing recorded.", "", "");
-        /* Suppress this person briefly so the countdown does not restart at once. */
-        showResultFor(3);
+        /* Hold them back until they leave, exactly as if they had clocked:
+         * Cancel means "not now", so the same countdown must not start again a
+         * moment later while they are still standing there. */
+        showResultFor(3, cancelledId);
     }
 
     /* --- Hands-free: the presence loop ---------------------------------- */
@@ -585,7 +642,7 @@
         if (!somebodyThere) {
             if (!absentSince) {
                 absentSince = Date.now();
-            } else if (awaitingDeparture && Date.now() - absentSince >= DEPARTURE_MS) {
+            } else if (holding() && Date.now() - absentSince >= DEPARTURE_MS) {
                 /* They have gone. The next arrival is a fresh clocking, which is
                  * what turns "clocked in" into "clocked out" next time. */
                 rearm("departed");
@@ -595,8 +652,14 @@
         }
 
         /* Never stay latched for ever. If the camera cannot tell us the scene is
-         * empty, time gets us moving again rather than failing silently. */
-        if (awaitingDeparture && REARM_MS > 0 && Date.now() - latchedAt >= REARM_MS) {
+         * empty, the latched person going unrecognised for REARM_MS gets us
+         * moving again. Counted from when they were last recognised, not from
+         * when they clocked: somebody still standing there stays held. */
+        if (
+            awaitingDeparture &&
+            REARM_MS > 0 &&
+            Date.now() - (stillHere[latchedPersonId] || latchedAt) >= REARM_MS
+        ) {
             rearm("timeout");
         }
 
@@ -626,8 +689,21 @@
         }
     }
 
+    /* Is anybody being held back until they leave? */
+    function holding() {
+        return awaitingDeparture || Object.keys(stillHere).length > 0;
+    }
+
     /* Allow automatic clocking again. */
     function rearm(why) {
+        if (why === "departed" || why === "no face") {
+            /* The scene is empty, so everybody held back has left. */
+            stillHere = {};
+        } else if (why === "timeout" && latchedPersonId !== null) {
+            delete stillHere[latchedPersonId];
+        }
+        /* "different person" releases nobody: whoever was just clocked is still
+         * held back if they are still standing there. */
         awaitingDeparture = false;
         latchedPersonId = null;
         lastPersonId = null;

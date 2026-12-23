@@ -213,8 +213,13 @@ def test_somebody_missing_now_outranks_a_correction_from_last_week(db):
     records = dashboard.presence(DAY, LONDON, now=_now(11, 0))
     rows = dashboard.attention(records, dashboard.missed_clockouts(LONDON, DAY), DAY, LONDON)
 
-    assert [row.employee.id for row in rows] == [late.id, forgetful.id]
-    assert rows[1].issue.startswith("No clock-out")
+    # The forgotten clock-in from three days ago says nothing about today, so
+    # they are not clocked in today either - they used to count as on site,
+    # which put somebody who went home on Monday on the fire register.
+    assert {row.employee.id for row in rows[:2]} == {late.id, forgetful.id}
+    assert all(row.issue.endswith("overdue") for row in rows[:2])
+    assert [row.employee.id for row in rows[2:]] == [forgetful.id]
+    assert rows[2].issue.startswith("No clock-out")
 
 
 def test_nothing_to_report_when_everybody_due_is_here(db):

@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% block title %}{{ admin.display_name }} &mdash; Administrators &mdash; {{ app_name }}{% endblock %}
+
+{% block content %}
+<p class="mf-note"><a href="{{ url_for('administrators.index') }}">&larr; All administrators</a></p>
+<h1>{{ admin.display_name }}</h1>
+<p class="mf-subtitle">
+    Signs in as <strong>{{ admin.username }}</strong>
+    &middot;
+    {% if admin.is_active %}<span class="mf-badge mf-badge-in">Active</span>
+    {% else %}<span class="mf-badge mf-badge-danger">Disabled</span>{% endif %}
+    {% if is_self %}<span class="mf-badge">You</span>{% endif %}
+    &middot;
+    Last signed in {{ admin.last_login_at | localtime if admin.last_login_at else 'never' }}
+    &middot;
+    Added {{ admin.created_at | localtime('%d/%m/%Y') }}
+</p>
+
+<h2>Name</h2>
+<div class="mf-card" style="max-width: 34rem;">
+    <form method="post" action="{{ url_for('administrators.rename', admin_id=admin.id) }}" novalidate>
+        {{ name_form.csrf_token }}
+        <div class="mf-field">
+            {{ name_form.full_name.label }}
+            {{ name_form.full_name(autocomplete="off") }}
+            {% for error in name_form.full_name.errors %}<div class="mf-error">{{ error }}</div>{% endfor %}
+        </div>
+        <p class="mf-note">Shown at the top of every page while they are signed in. The username
+            cannot be changed; add a new account instead.</p>
+        <div class="mf-btn-row">
+            <button class="mf-btn" type="submit">Save name</button>
+        </div>
+    </form>
+</div>
+
+<h2>{{ 'Change your password' if is_self else 'Reset password' }}</h2>
+<div class="mf-card" style="max-width: 34rem;">
+    <form method="post" action="{{ url_for('administrators.set_password', admin_id=admin.id) }}" novalidate>
+        {{ password_form.csrf_token }}
+        <div class="mf-field">
+            {{ password_form.password.label }}
+            {{ password_form.password(autocomplete="new-password") }}
+            {% for error in password_form.password.errors %}<div class="mf-error">{{ error }}</div>{% endfor %}
+        </div>
+        <div class="mf-field">
+            {{ password_form.confirm.label }}
+            {{ password_form.confirm(autocomplete="new-password") }}
+            {% for error in password_form.confirm.errors %}<div class="mf-error">{{ error }}</div>{% endfor %}
+        </div>
+        <div class="mf-field">
+            {{ password_form.your_password.label('Current password' if is_self else 'Your password') }}
+            {{ password_form.your_password(autocomplete="current-password") }}
+            {% for error in password_form.your_password.errors %}<div class="mf-error">{{ error }}</div>{% endfor %}
+        </div>
+        <p class="mf-note">
+            {% if is_self %}
+            Anywhere else you are signed in is signed out; this browser stays signed in.
+            {% else %}
+            Your own password confirms it is you. Anywhere {{ admin.display_name }} is signed in
+            is signed out straight away. Give them the new password in person, not by email.
+            {% endif %}
+        </p>
+        <div class="mf-btn-row">
+            <button class="mf-btn" type="submit">{{ 'Change password' if is_self else 'Reset password' }}</button>
+        </div>
+    </form>
+</div>
+
+<h2>Access</h2>
+<div class="mf-card" style="max-width: 34rem;">
+    {% if is_self %}
+    <p class="mf-empty" style="margin: 0;">You cannot disable your own account &mdash; that would
+        lock you out part-way through. Ask another administrator to do it.</p>
+    {% elif admin.is_active %}
+    <p class="mf-note">Disabling signs {{ admin.display_name }} out at once and stops them signing
+        in. The account is kept, so their name stays against anything they recorded, and it can be
+        re-enabled later.</p>
+    {# The name travels in a data attribute rather than inside the JavaScript:
+       there it is plain text, so a name with an apostrophe cannot break the
+       script and let the form submit without asking. #}
+    <form method="post" action="{{ url_for('administrators.disable', admin_id=admin.id) }}"
+          data-confirm="Disable {{ admin.display_name }}? They will be signed out straight away."
+          onsubmit="return confirm(this.dataset.confirm);">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="mf-btn mf-btn-danger" type="submit">Disable account</button>
+    </form>
+    {% else %}
+    <p class="mf-note">This account cannot sign in. Re-enabling it restores access with the
+        password it had; reset the password above as well if they no longer know it.</p>
+    <form method="post" action="{{ url_for('administrators.enable', admin_id=admin.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="mf-btn" type="submit">Re-enable account</button>
+    </form>
+    {% endif %}
+</div>
+{% endblock %}

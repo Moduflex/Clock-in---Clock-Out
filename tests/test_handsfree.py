@@ -45,6 +45,13 @@ def _commit(client, token):
     )
 
 
+def _time_passes(db, seconds: float = 60) -> None:
+    """Move every recorded clocking *seconds* into the past."""
+    for event in db.session.query(AttendanceEvent).all():
+        event.occurred_at -= dt.timedelta(seconds=seconds)
+    db.session.commit()
+
+
 @pytest.fixture
 def enrolled(db, monkeypatch):
     """An enrolled employee whose face the stubbed engine always returns."""
@@ -177,14 +184,11 @@ def test_identify_and_commit_need_the_kiosk_token(client, enrolled):
 # --------------------------------------------------------------------------
 # Walking past must not clock you out
 # --------------------------------------------------------------------------
-def test_walking_past_mid_shift_now_offers_a_clock_out(client, db, enrolled):
-    """The kiosk no longer refuses on the grounds of having clocked recently.
+def test_no_clock_out_is_offered_seconds_after_clocking_in(client, db, enrolled):
+    """Still in view five seconds after clocking in: no countdown, no clock-out.
 
-    This is a deliberate trade-off, chosen so the kiosk behaves as a plain
-    toggle. The consequence is that somebody who steps in front of the camera
-    mid-shift IS offered a clock-out, and the cancellable countdown is the only
-    thing standing between them and a wrong entry - see AUTO_CONFIRM_SECONDS.
-    The browser also requires them to have left the view first.
+    Without KIOSK_MIN_CLOCK_OUT_SECONDS somebody who lingered at the kiosk was
+    clocked straight back out a few seconds after clocking in.
     """
     attendance.record_clock(
         enrolled,
@@ -194,9 +198,35 @@ def test_walking_past_mid_shift_now_offers_a_clock_out(client, db, enrolled):
     )
 
     payload = _identify(client)
+    assert payload["ok"] is True
+    assert payload["code"] == "just_clocked"
+    assert payload["pending"] is False
+    assert "confirm_token" not in payload
+    assert payload["direction"] == "in"
+    assert payload["message"] == "Already clocked in, Alice."
+    assert 1 <= payload["seconds_until_clock_out"] <= 5
+
+
+def test_a_clock_out_is_offered_once_the_minimum_gap_has_passed(client, db, enrolled):
+    attendance.record_clock(
+        enrolled,
+        direction="in",
+        occurred_at=utcnow() - dt.timedelta(seconds=11),
+        cooldown_seconds=0,
+    )
+
+    payload = _identify(client)
     assert payload["code"] == "pending"
     assert payload["direction"] == "out"
-    assert "seconds_until_next" not in payload
+
+
+def test_the_minimum_gap_follows_the_setting(client, db, enrolled, app):
+    app.config["KIOSK_MIN_CLOCK_OUT_SECONDS"] = 0
+    attendance.record_clock(enrolled, direction="in", cooldown_seconds=0)
+
+    payload = _identify(client)
+    assert payload["code"] == "pending"
+    assert payload["direction"] == "out"
 
 
 def test_identify_offers_a_clock_out_once_the_interval_has_passed(client, db, enrolled, app):
@@ -221,6 +251,7 @@ def test_the_buttons_still_work_alongside_hands_free(client, db, enrolled, app):
     app.config["CLOCK_COOLDOWN_SECONDS"] = 0
     _commit(client, _identify(client)["confirm_token"])
     assert attendance.is_clocked_in(enrolled.id)
+    _time_passes(db)
 
     payload = client.post(
         "/api/kiosk/scan",
@@ -382,25 +413,49 @@ def test_toggle_runs_both_ways(client, db, enrolled):
         payload = _identify(client)
         _commit(client, payload["confirm_token"])
         seen.append(payload["direction"])
+        _time_passes(db)
 
     assert seen == ["in", "out", "in"]
     assert attendance.is_clocked_in(enrolled.id)
 
 
-def test_the_server_no_longer_throttles_automatic_entries(client, db, enrolled):
-    """Two sightings in a row both record; the throttle is the browser's.
+def test_two_sightings_seconds_apart_clock_in_only_once(client, db, enrolled):
+    """The server, not only the browser, stops a quick second sighting.
 
-    The server deliberately has no opinion about how recently somebody clocked.
-    Preventing one approach from clocking twice is the browser's job - it waits
-    for the person to leave the camera's view - and is covered by
-    tests/js/kiosk_harness.js, which drives the real kiosk JavaScript.
+    Leaving it to the browser's departure check is what let a person standing
+    at the kiosk be clocked in and out again five seconds apart.
     """
     first = _commit(client, _identify(client)["confirm_token"]).get_json()
-    second = _commit(client, _identify(client)["confirm_token"]).get_json()
+    second = _identify(client)
 
     assert first["recorded"] is True and first["direction"] == "in"
-    assert second["recorded"] is True and second["direction"] == "out"
-    assert db.session.query(AttendanceEvent).count() == 2
+    assert second["code"] == "just_clocked"
+    assert db.session.query(AttendanceEvent).count() == 1
+
+
+def test_a_commit_that_arrives_late_cannot_clock_out_early(client, db, enrolled, app):
+    """Even a valid OUT token is refused inside the minimum gap."""
+    app.config["KIOSK_MIN_CLOCK_OUT_SECONDS"] = 0
+    _commit(client, _identify(client)["confirm_token"])
+    out_token = _identify(client)["confirm_token"]  # issued while the gap is 0
+    app.config["KIOSK_MIN_CLOCK_OUT_SECONDS"] = 10
+
+    payload = _commit(client, out_token).get_json()
+    assert payload["recorded"] is False
+    assert payload["direction"] == "in"
+    assert db.session.query(AttendanceEvent).count() == 1
+
+
+def test_two_identifications_racing_do_not_clock_in_twice(client, db, enrolled):
+    """Two IN tokens issued before either commits: only the first records."""
+    first = _identify(client)["confirm_token"]
+    second = _identify(client)["confirm_token"]
+
+    assert _commit(client, first).get_json()["recorded"] is True
+    late = _commit(client, second).get_json()
+    assert late["recorded"] is False
+    assert late["direction"] == "in"
+    assert db.session.query(AttendanceEvent).count() == 1
 
 
 def test_range_settings_are_self_consistent(app):
@@ -522,48 +577,65 @@ def test_every_sighting_toggles(client, db, enrolled):
         assert payload["confirm_token"]
         _commit(client, payload["confirm_token"])
         seen.append(payload["direction"])
+        _time_passes(db)
 
     assert seen == ["in", "out", "in", "out"]
     assert db.session.query(AttendanceEvent).count() == 4
     assert not attendance.is_clocked_in(enrolled.id)
 
 
-def test_no_reply_ever_says_already_clocked(client, db, enrolled):
-    """The refusal that used to exist must not come back."""
-    attendance.record_clock(enrolled, direction="in", cooldown_seconds=0)
+def test_a_sighting_a_minute_after_clocking_in_is_not_refused(client, db, enrolled):
+    """The gap is seconds, not the old minutes-long throttle."""
+    attendance.record_clock(
+        enrolled,
+        direction="in",
+        occurred_at=utcnow() - dt.timedelta(minutes=1),
+        cooldown_seconds=0,
+    )
     payload = _identify(client)
-    assert payload["code"] != "already_clocked"
+    assert payload["code"] == "pending"
     assert "already clocked" not in (payload.get("message") or "").lower()
 
 
 def test_departure_settings_reach_the_kiosk_page(client, app):
-    """The browser enforces departure, so it has to be told about it."""
+    """The browser enforces departure, so it has to be told how to judge it."""
     body = client.get("/").data.decode("utf-8")
-    assert "requireDeparture" in body
     assert "departureMs" in body
-    assert "requireDeparture: false" in body
+    assert "rearmSeconds" in body
 
 
-def test_departure_gating_is_off_by_default(app):
-    """Any recognised face is clocked, the same face included.
+def test_waiting_for_departure_can_no_longer_be_switched_off(client, app):
+    """Somebody who has just clocked must leave before they are clocked again.
 
-    With gating on, somebody the camera can always see was clocked once and then
-    watched a screen that looked stuck. Off is the shipped default; the cost is
-    that a person who stays in view is clocked repeatedly, with the countdown as
-    the only guard.
+    It used to be optional (AUTO_REQUIRE_DEPARTURE) and off by default, so a
+    person still at the kiosk ten seconds after clocking in was shown "Clocking
+    OUT" and clocked straight back out. The setting is gone, so an old .env line
+    turning it off cannot bring that back. tests/js holds the behaviour itself.
     """
-    assert app.config["AUTO_REQUIRE_DEPARTURE"] is False
-    # Still meaningful for sites that switch gating back on.
+    assert "AUTO_REQUIRE_DEPARTURE" not in app.config
+    assert "requireDeparture" not in client.get("/").data.decode("utf-8")
     assert app.config["AUTO_DEPARTURE_MS"] >= 300, (
         "too short and somebody shifting their weight counts as leaving"
     )
 
 
-def test_the_countdown_is_the_remaining_guard(app):
-    """With no departure gating, the countdown is all that prevents a mis-clock."""
+def test_an_old_env_line_turning_departure_off_is_ignored(monkeypatch):
+    """A .env copied from the old .env.example still says AUTO_REQUIRE_DEPARTURE=false."""
+    from app import create_app
+
+    monkeypatch.setenv("AUTO_REQUIRE_DEPARTURE", "false")
+    app = create_app("testing")
+    body = app.test_client().get("/").data.decode("utf-8")
+    assert "requireDeparture" not in body
+    assert "AUTO_REQUIRE_DEPARTURE" not in app.config
+
+
+def test_the_countdown_still_guards_a_passer_by(app):
+    """Departure stops a stationary person being re-clocked; the countdown is
+    what stops somebody merely walking past mid-shift being clocked out."""
     assert app.config["AUTO_CONFIRM_SECONDS"] >= 1, (
-        "AUTO_CONFIRM_SECONDS=0 with AUTO_REQUIRE_DEPARTURE=false leaves nothing "
-        "at all between a passing glance at the camera and a recorded entry"
+        "AUTO_CONFIRM_SECONDS=0 leaves nothing at all between a passing glance "
+        "at the camera and a recorded entry"
     )
 
 

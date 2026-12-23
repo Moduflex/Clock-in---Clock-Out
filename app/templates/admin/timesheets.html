@@ -38,9 +38,9 @@
         </div>
         <button class="mf-btn" type="submit">Show</button>
         <a class="mf-btn mf-btn-secondary"
-           title="The four completed weeks up to {{ pay_end.strftime('%d/%m/%Y') }} — the week in progress is not paid yet"
+           title="Payroll period {{ pay_period }}: {{ pay_start.strftime('%d/%m/%Y') }} to {{ pay_end.strftime('%d/%m/%Y') }} — the most recent period that has ended"
            href="{{ url_for('admin.timesheets', start=pay_start.isoformat(), end=pay_end.isoformat(), employee_id=employee_id or '', department=department or '') }}">
-            4 weeks pay
+            Last pay period
         </a>
     </form>
     <div class="mf-btn-row mf-downloads">
@@ -68,9 +68,9 @@
         {% for person in salaried %}<a href="{{ url_for('admin.employee_detail', employee_id=person.id) }}">{{ person.full_name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}.
         Their hours are still in the timesheet below.</p>
     {% endif %}
-    <p class="mf-note"><strong>4 weeks pay</strong> is the wage period:
+    <p class="mf-note"><strong>Last pay period</strong> is period {{ pay_period }}:
         {{ pay_start.strftime('%a %d/%m/%Y') }} to {{ pay_end.strftime('%a %d/%m/%Y') }}
-        &mdash; the four whole weeks up to last Sunday, with the week in progress left out.</p>
+        &mdash; the most recent four-weekly payroll period that has ended.</p>
     <p class="mf-note">
         Whole weeks:
         {% for label, from_date, to_date in shortcuts %}
@@ -78,6 +78,15 @@
         {% endfor %}
     </p>
 </div>
+
+{% if not is_pay_period %}
+<div class="mf-flash mf-flash-warning">
+    This range is not a payroll period, so the master sheet exported from it will be labelled
+    period {{ range_period }} ({{ range_period_start.strftime('%d/%m/%Y') }} &ndash; {{ range_period_end.strftime('%d/%m/%Y') }})
+    while covering different dates. For the wage run, use
+    <a href="{{ url_for('admin.timesheets', start=pay_start.isoformat(), end=pay_end.isoformat(), employee_id=employee_id or '', department=department or '') }}">Last pay period</a>.
+</div>
+{% endif %}
 
 {% if not whole_weeks %}
 <div class="mf-flash mf-flash-warning">
@@ -110,7 +119,8 @@
         <tbody>
             {% for total in totals %}
             <tr>
-                <td><a href="{{ url_for('admin.employee_detail', employee_id=total.employee.id) }}">{{ total.employee.full_name }}</a></td>
+                <td><a href="{{ url_for('admin.employee_detail', employee_id=total.employee.id) }}">{{ total.employee.full_name }}</a>
+                    {% if not total.employee.is_active %}<span class="mf-badge mf-badge-danger" title="No longer active, but clocked in this range, so their hours are still owed">Inactive</span>{% endif %}</td>
                 <td>{{ total.employee.payroll_ref }}</td>
                 <td>{{ total.employee.department or '' }}</td>
                 <td>

@@ -1,13 +1,14 @@
-/* Covers the shipped default: AUTO_REQUIRE_DEPARTURE off.
+/* Covers the shipped settings, end to end, for one person at a kiosk.
  *
- * Any recognised face is clocked immediately, the same face included, and the
- * result panel must never stay on screen once its time is up. Both were reported
- * failures: clocking that stopped after one entry, and a green "Clocked OUT"
- * panel that stayed up for ever because the revert required a state the kiosk had
- * already left.
+ * Three reported failures, each pinned here:
+ *   - standing at the kiosk after clocking IN turned into "Clocking OUT 1" and a
+ *     clock-out ten seconds later;
+ *   - clocking that stopped after one entry (stepping away and back must clock
+ *     the other way);
+ *   - a green "Clocked OUT" panel that stayed up for ever, because the revert
+ *     required a state the kiosk had already left.
  *
- * tests/js/kiosk_harness.js covers the opposite setting, where a person must
- * leave the camera's view before being clocked again.
+ * tests/js/kiosk_harness.js covers queues, Cancel and the re-arm signals.
  */
 const fs = require("fs");
 const path = require("path");
@@ -108,14 +109,14 @@ global.Date = class extends RealDate {
   static now() { return now; }
 };
 
-/* The shipped defaults, with departure gating OFF. */
+/* The shipped defaults. */
 global.KIOSK_CONFIG = {
   token: "tok", scanUrl: "/api/kiosk/scan", identifyUrl: "/api/kiosk/identify",
   commitUrl: "/api/kiosk/commit", onsiteUrl: "/api/kiosk/onsite",
   frames: 3, autoMode: true, confirmSeconds: 2, pollMs: 600,
   presenceMs: 200, presenceThreshold: 7.0,
   autoFrames: 2, frameGapMs: 300, captureMaxWidth: 960,
-  requireDeparture: false, departureMs: 900, rearmSeconds: 30,
+  departureMs: 900, rearmSeconds: 30,
   latchedPollMs: 1500, idlePollMs: 4000, debug: false,
 };
 eval(fs.readFileSync(path.join(APP, "capture.js"), "utf8"));
@@ -146,6 +147,7 @@ function check(label, ok, extra) {
   await advanceUntil(() => commits() === 1, 12000);
   check("a face is clocked", commits() === 1, `commits=${commits()}`);
   check("the result is shown", /Clocked/.test(action()), `action="${action()}"`);
+  const firstResult = action();
 
   // THE STUCK PANEL: it must clear once its time is up, even though scanning
   // resumed and moved the state on.
@@ -154,27 +156,25 @@ function check(label, ok, extra) {
   check("THE RESULT PANEL DOES NOT STICK", clearedOrReplaced,
         `name="${name()}" action="${action()}"`);
 
-  // THE SAME FACE, still in view, must be clocked again without walking away.
+  // THE REPORTED FAULT: the same face, still in view after clocking IN, was
+  // offered "Clocking OUT" ten seconds later. It must not be, however long the
+  // person stands there (well past the old 30-second re-arm).
   const before = commits();
-  const again = await advanceUntil(() => commits() > before, 15000);
-  check("THE SAME FACE IS CLOCKED AGAIN WITHOUT LEAVING", again,
-        `commits=${commits()} (was ${before})`);
-
-  // And it keeps alternating, rather than repeating one direction.
-  const seen = [];
-  for (let i = 0; i < 3; i++) {
-    const n = commits();
-    await advanceUntil(() => commits() > n, 15000);
-    seen.push(
-      calls.filter((c) => c.url.includes("commit")).length
-    );
+  identifyReply = {
+    ok: true, code: "pending", pending: true, confirm_token: "tok-out",
+    confirm_seconds: 2, direction: "out",
+    employee: { id: 7, name: "Ahmad Hasan", first_name: "Ahmad" },
+  };
+  let offeredOut = false;
+  for (let waited = 0; waited < 90000; waited += 500) {
+    await advance(500);
+    if (action().includes("Clocking OUT")) offeredOut = true;
   }
-  check("it keeps clocking while a face is present", seen.length === 3 && commits() >= before + 3,
-        `commits=${commits()}`);
-
-  // Each entry still gets its cancellable countdown - the only guard left.
-  check("a countdown still runs before each entry",
-        els["cancel-btn"] !== undefined, "cancel control present");
+  check("STANDING STILL AFTER CLOCKING IN NEVER SHOWS 'CLOCKING OUT'",
+        !offeredOut && commits() === before, `commits=${commits()} (was ${before})`);
+  check("they are told to step away instead",
+        /step away/i.test(els["kiosk-hint"].textContent),
+        `hint="${els["kiosk-hint"].textContent}"`);
 
   // Nothing at all happens once the face goes.
   scenePixel = 0;
@@ -184,6 +184,14 @@ function check(label, ok, extra) {
   check("nothing is clocked once the face has gone", commits() === quiet,
         `commits=${commits()} (was ${quiet})`);
   check("the screen returns to Ready", name() === "Ready", `name="${name()}"`);
+
+  // Coming back after stepping away clocks the other way: one clock per visit.
+  scenePixel = 205;
+  const back = await advanceUntil(() => commits() > quiet, 15000);
+  check("COMING BACK AFTER STEPPING AWAY CLOCKS AGAIN", back,
+        `commits=${commits()} (was ${quiet})`);
+  check("...the other way", /Clocked/.test(action()) && action() !== firstResult,
+        `first="${firstResult}" now="${action()}"`);
 
   // The stuck-panel fix, isolated: a result is on screen, a face is still in view
   // so the kiosk is in its LOOKING state, but nobody is recognised. The revert

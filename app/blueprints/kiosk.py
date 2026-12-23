@@ -20,8 +20,9 @@ Two clocking paths exist:
   which entries were typed rather than recognised.
 
 Whoever is recognised is clocked to the opposite of their current state: clocked
-in becomes clocked out, clocked out becomes clocked in. Nothing is ever refused
-for having clocked recently.
+in becomes clocked out, clocked out becomes clocked in. Two guards apply on every
+path here (see ``_kiosk_guards``): no clock-out within KIOSK_MIN_CLOCK_OUT_SECONDS
+of a clock-in, and no second clock-in while already clocked in.
 """
 
 from __future__ import annotations
@@ -35,6 +36,8 @@ from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
 from ..extensions import csrf, db
 from ..models import (
+    DIRECTION_IN,
+    DIRECTION_OUT,
     DIRECTIONS,
     METHOD_AUTO,
     METHOD_FACE,
@@ -105,7 +108,6 @@ def index():
         auto_scan_frames=current_app.config["AUTO_SCAN_FRAMES"],
         auto_frame_gap_ms=current_app.config["AUTO_FRAME_GAP_MS"],
         capture_max_width=current_app.config["CAPTURE_MAX_WIDTH"],
-        auto_require_departure=current_app.config["AUTO_REQUIRE_DEPARTURE"],
         auto_departure_ms=current_app.config["AUTO_DEPARTURE_MS"],
         auto_rearm_seconds=current_app.config["AUTO_REARM_SECONDS"],
         auto_latched_poll_ms=current_app.config["AUTO_LATCHED_POLL_MS"],
@@ -251,6 +253,28 @@ def _require_auto_mode():
     )
 
 
+def _kiosk_guards() -> dict:
+    """The rules every kiosk path applies and office corrections do not.
+
+    A clock-out within KIOSK_MIN_CLOCK_OUT_SECONDS of a clock-in is refused, so
+    somebody still at the kiosk just after clocking in is not clocked straight
+    back out; and a clock-in while already clocked in is refused, so a double
+    press cannot pay the day twice. Both answer "already clocked in".
+    """
+    return {
+        "min_out_seconds": int(current_app.config.get("KIOSK_MIN_CLOCK_OUT_SECONDS", 0)),
+        "refuse_repeat_in": True,
+    }
+
+
+def _seconds_since_clock_in(employee: Employee) -> float | None:
+    """Seconds since *employee* clocked in, if they are clocked in now."""
+    previous = attendance.last_event(employee.id)
+    if not attendance.is_open_clock_in(previous):
+        return None
+    return (utcnow() - previous.occurred_at).total_seconds()
+
+
 # --------------------------------------------------------------------------
 # Button-press clocking
 # --------------------------------------------------------------------------
@@ -287,6 +311,7 @@ def api_scan():
         method=METHOD_FACE,
         device_label=current_app.config["KIOSK_DEVICE_LABEL"],
         cooldown_seconds=current_app.config["CLOCK_COOLDOWN_SECONDS"],
+        **_kiosk_guards(),
     )
     return jsonify(**_result_payload(employee, result, score))
 
@@ -319,11 +344,25 @@ def api_identify():
     if refusal:
         return refusal
 
-    # Simply the opposite of whatever they are now: clocked in becomes clocked
-    # out, clocked out becomes clocked in. Nothing refuses on the grounds of
-    # having clocked recently - the browser's departure check is what stops one
-    # approach clocking twice.
+    # The opposite of whatever they are now: clocked in becomes clocked out,
+    # clocked out becomes clocked in - except within KIOSK_MIN_CLOCK_OUT_SECONDS
+    # of clocking in. Somebody still in view just after clocking in is told
+    # they are already clocked in, and no clock-out countdown starts.
     direction = attendance.next_direction(employee.id)
+    if direction == DIRECTION_OUT:
+        since = _seconds_since_clock_in(employee)
+        minimum = int(current_app.config.get("KIOSK_MIN_CLOCK_OUT_SECONDS", 0))
+        if since is not None and since < minimum:
+            return jsonify(
+                ok=True,
+                code="just_clocked",
+                message=f"Already clocked in, {employee.first_name}.",
+                employee=_employee_payload(employee),
+                direction=DIRECTION_IN,
+                pending=False,
+                seconds_until_clock_out=max(1, int(minimum - since)),
+                confidence=round(score, 4),
+            )
     token = _confirm_serializer().dumps(
         {
             "employee_id": employee.id,
@@ -411,12 +450,12 @@ def api_commit():
         confidence=score,
         method=METHOD_AUTO,
         device_label=current_app.config["KIOSK_DEVICE_LABEL"],
-        # No cooldown: an automatic entry always records. Whoever is recognised
-        # is clocked to the opposite of their current state, full stop. Replay is
-        # handled by the token being single use, and one approach clocking twice
-        # is handled by the browser requiring a departure first.
+        # No cooldown: replay is handled by the token being single use. The
+        # kiosk guards still apply - no clock-out within the minimum gap of a
+        # clock-in, and nothing recorded if their state changed since /identify.
         cooldown_seconds=0,
         automatic=True,
+        **_kiosk_guards(),
     )
     return jsonify(**_result_payload(employee, result, score))
 
@@ -486,6 +525,7 @@ def api_fingerprint():
         device_label=device_label,
         cooldown_seconds=current_app.config["CLOCK_COOLDOWN_SECONDS"],
         commit=False,
+        **_kiosk_guards(),
     )
     credential.last_used_at = utcnow()
     db.session.commit()
@@ -572,6 +612,7 @@ def api_payroll():
         method=METHOD_KEYPAD,
         device_label=current_app.config["KIOSK_DEVICE_LABEL"],
         cooldown_seconds=current_app.config["CLOCK_COOLDOWN_SECONDS"],
+        **_kiosk_guards(),
     )
     # No confidence figure: nothing was matched against anything.
     return jsonify(**_result_payload(employee, result, None))
@@ -649,6 +690,7 @@ def api_fingerprint_verify():
         method=METHOD_FINGER,
         device_label=current_app.config["KIOSK_DEVICE_LABEL"],
         cooldown_seconds=current_app.config["CLOCK_COOLDOWN_SECONDS"],
+        **_kiosk_guards(),
     )
     return jsonify(**_result_payload(employee, result, outcome.score))
 

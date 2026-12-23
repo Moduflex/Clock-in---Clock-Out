@@ -27,7 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from flask import current_app  # noqa: E402
 from sqlalchemy import select  # noqa: E402
 
-from app import create_app  # noqa: E402
+from app.scripting import add_live_flag, script_app  # noqa: E402
 from app.extensions import db  # noqa: E402
 from app.models import (  # noqa: E402
     DIRECTION_IN,
@@ -216,9 +216,10 @@ def remove_demo_data() -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--remove", action="store_true", help="Delete the demo data.")
+    add_live_flag(parser)
     args = parser.parse_args()
 
-    app = create_app("development")
+    app = script_app(args.live)
     with app.app_context():
         if args.remove:
             remove_demo_data()

@@ -42,7 +42,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from sqlalchemy import func, select  # noqa: E402
 
-from app import create_app  # noqa: E402
+from app.scripting import add_live_flag, script_app  # noqa: E402
 from app.extensions import db  # noqa: E402
 from app.models import Employee  # noqa: E402
 
@@ -219,13 +219,14 @@ def main() -> int:
         help="Move a person already held under another payroll reference onto "
         "the payroll one, instead of skipping them.",
     )
+    add_live_flag(parser)
     args = parser.parse_args()
 
     staff = read_spreadsheet(args.file) if args.file else list(STAFF)
     if not staff:
         raise SystemExit("No staff rows found.")
 
-    app = create_app("development")
+    app = script_app(args.live)
     with app.app_context():
         print(f"{len(staff)} row(s) to import:")
         created, updated, clashes = import_staff(

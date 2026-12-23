@@ -1,12 +1,14 @@
-"""Create the MySQL database, tables, and the first administrator.
+"""Create the database tables, and optionally the first administrator.
 
-Run once at install time:
+Without --live this sets up the local test database (instance/dev.sqlite3).
+For the live MySQL database, at install time and after every deploy:
 
-    python scripts/init_db.py --create-database --admin office
+    python scripts/init_db.py --live --create-database --admin office
 
 Options:
-  --create-database   Also issue CREATE DATABASE IF NOT EXISTS. Needs an account
-                      with CREATE rights (see --root-user).
+  --live              Work on the live MySQL database (production settings).
+  --create-database   Also issue CREATE DATABASE IF NOT EXISTS (MySQL, so --live
+                      only). Needs an account with CREATE rights (see --root-user).
   --admin USERNAME    Create an administrator; the password is prompted for.
 
 Nothing here drops or truncates anything, so it is safe to re-run.
@@ -26,7 +28,7 @@ import datetime as dt  # noqa: E402
 from sqlalchemy import create_engine, inspect, select, text  # noqa: E402
 from sqlalchemy.engine import URL  # noqa: E402
 
-from app import create_app  # noqa: E402
+from app.scripting import add_live_flag, config_name, script_app  # noqa: E402
 from app.config import get_config  # noqa: E402
 from app.extensions import db  # noqa: E402
 from app.models import AdminUser, ShiftPattern, WorkingWeek  # noqa: E402
@@ -111,6 +113,17 @@ def upgrade_existing_tables() -> None:
             "Note: employee.overtime_rate_enc is no longer used - the overtime "
             "rate is worked out as basic x 1.5. Drop it when you are ready:\n"
             "  ALTER TABLE employee DROP COLUMN overtime_rate_enc;"
+        )
+
+    event_columns = {c["name"] for c in inspect(db.engine).get_columns("attendance_event")}
+    if "shift_rules" not in event_columns:
+        # Nullable, so existing clockings keep using the employee's current
+        # shift exactly as before; only clockings from now on carry their own.
+        db.session.execute(text("ALTER TABLE attendance_event ADD COLUMN shift_rules TEXT"))
+        db.session.commit()
+        print(
+            "Added attendance_event.shift_rules column - new clockings remember "
+            "the shift they were worked under."
         )
 
     shift_columns = {c["name"] for c in inspect(db.engine).get_columns("shift_pattern")}
@@ -202,17 +215,23 @@ def main() -> int:
     parser.add_argument("--root-user", help="Account with CREATE DATABASE rights.")
     parser.add_argument("--root-password", help="Password for --root-user (prompted if omitted).")
     parser.add_argument("--admin", help="Username of an administrator to create.")
+    add_live_flag(parser)
     args = parser.parse_args()
 
-    config = get_config("development")
+    config = get_config(config_name(args.live))
 
+    if args.create_database and not args.live:
+        raise SystemExit(
+            "--create-database creates the MySQL database, so it needs --live. "
+            "The local test database is created automatically."
+        )
     if args.create_database:
         root_password = args.root_password
         if args.root_user and root_password is None:
             root_password = getpass.getpass(f"MySQL password for {args.root_user!r}: ")
         create_database(config, args.root_user, root_password)
 
-    app = create_app("development")
+    app = script_app(args.live)
     with app.app_context():
         db.create_all()
         print("Tables created (existing tables untouched).")

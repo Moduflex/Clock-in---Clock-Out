@@ -81,7 +81,7 @@ def _sheet(db, **kwargs):
         summarise(shifts),
         PERIOD_START,
         PERIOD_END,
-        employees=sheet_employees(),
+        employees=sheet_employees(start=PERIOD_START, end=PERIOD_END, tz=LONDON),
         anchor=ANCHOR,
         **kwargs,
     )

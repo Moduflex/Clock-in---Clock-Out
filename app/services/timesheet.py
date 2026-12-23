@@ -35,10 +35,12 @@ from __future__ import annotations
 import csv
 import datetime as dt
 import io
+import json
 from dataclasses import dataclass, field
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from flask import current_app, has_app_context
+from sqlalchemy import exists, or_, select
 
 from ..extensions import db
 from ..models import (
@@ -54,6 +56,134 @@ from ..models import (
 PAY_INTERVAL = dt.timedelta(minutes=15)
 # Weeks run Monday to Sunday throughout: date.weekday() numbers Monday 0.
 WEEK_LENGTH = 7
+# Used when there is no application to read MAX_SHIFT_HOURS from.
+DEFAULT_MAX_SHIFT_HOURS = 16.0
+
+
+def max_shift_hours() -> float:
+    """The longest a clock-in can stay open before it counts as a forgotten clock-out."""
+    if has_app_context():
+        return float(current_app.config.get("MAX_SHIFT_HOURS", DEFAULT_MAX_SHIFT_HOURS))
+    return DEFAULT_MAX_SHIFT_HOURS
+
+
+@dataclass(frozen=True)
+class ShiftRules:
+    """The parts of a shift pattern that decide pay, frozen when somebody clocks.
+
+    Stored as JSON on each clocking (``AttendanceEvent.shift_rules``), so the
+    hours already worked are paid on the shift that applied at the time. Moving
+    somebody from Days to Nights, or editing a shift's times, then changes their
+    clockings from that moment on and never reprices a week already worked.
+
+    It answers to the same attribute names as ``ShiftPattern``, so a timesheet
+    row reads ``shift.pattern.start_time`` whichever one it was given.
+    """
+
+    name: str
+    start_time: dt.time
+    end_time: dt.time
+    unpaid_break_minutes: int = 0
+    break_applies_after_minutes: int = 360
+    pay_beyond_end: bool = True
+
+    @property
+    def crosses_midnight(self) -> bool:
+        return self.end_time <= self.start_time
+
+    @property
+    def label(self) -> str:
+        return (
+            f"{self.name} ({self.start_time.strftime('%H:%M')}"
+            f"–{self.end_time.strftime('%H:%M')})"
+        )
+
+    @classmethod
+    def from_pattern(cls, pattern) -> "ShiftRules | None":
+        """Freeze a ``ShiftPattern`` (or pass a ``ShiftRules`` straight through)."""
+        if pattern is None or isinstance(pattern, ShiftRules):
+            return pattern
+        threshold = pattern.break_applies_after_minutes
+        return cls(
+            name=pattern.name or "",
+            start_time=pattern.start_time,
+            end_time=pattern.end_time,
+            unpaid_break_minutes=int(pattern.unpaid_break_minutes or 0),
+            break_applies_after_minutes=360 if threshold is None else int(threshold),
+            pay_beyond_end=True if pattern.pay_beyond_end is None else bool(pattern.pay_beyond_end),
+        )
+
+    def to_json(self) -> str:
+        return json.dumps(
+            {
+                "name": self.name,
+                "start": self.start_time.strftime("%H:%M:%S"),
+                "end": self.end_time.strftime("%H:%M:%S"),
+                "break": self.unpaid_break_minutes,
+                "break_after": self.break_applies_after_minutes,
+                "pay_beyond_end": self.pay_beyond_end,
+            },
+            separators=(",", ":"),
+        )
+
+    @classmethod
+    def from_json(cls, text: str | None) -> "ShiftRules | None":
+        """Read rules written by :meth:`to_json`; None if absent or unreadable."""
+        if not text:
+            return None
+        try:
+            data = json.loads(text)
+            return cls(
+                name=str(data.get("name") or ""),
+                start_time=dt.time.fromisoformat(data["start"]),
+                end_time=dt.time.fromisoformat(data["end"]),
+                unpaid_break_minutes=int(data.get("break", 0)),
+                break_applies_after_minutes=int(data.get("break_after", 360)),
+                pay_beyond_end=bool(data.get("pay_beyond_end", True)),
+            )
+        except (TypeError, ValueError, KeyError, AttributeError):
+            return None
+
+
+def rules_for(*events, fallback=None) -> ShiftRules | None:
+    """The rules frozen on the first of *events* that carries any, else *fallback*.
+
+    Clockings recorded before rules were frozen carry none; they fall back to
+    the employee's current shift, which is how they were always paid.
+    """
+    for event in events:
+        if event is None:
+            continue
+        rules = ShiftRules.from_json(getattr(event, "shift_rules", None))
+        if rules is not None:
+            return rules
+    return ShiftRules.from_pattern(fallback)
+
+
+def clock_in_is_stale(
+    clocked_in_at: dt.datetime,
+    at: dt.datetime,
+    tz: ZoneInfo,
+    rules: ShiftRules | None,
+    max_hours: float | None = None,
+) -> bool:
+    """True when a clock-in at *clocked_in_at* cannot still be open at *at*.
+
+    Both are naive UTC. A clock-in like that is a forgotten clock-out, so the
+    next scan is a fresh arrival (IN), not a departure (OUT). Two tests:
+
+    * more than ``MAX_SHIFT_HOURS`` have passed - nobody works 16 hours; and
+    * on a shift that does not run overnight, the clock-in was on an earlier
+      local day. A day worker who clocked in at 16:00 and forgot to clock out
+      is not leaving at 07:30 the next morning, even though that is only 15.5
+      hours later.
+    """
+    limit = max_shift_hours() if max_hours is None else max_hours
+    if at - clocked_in_at >= dt.timedelta(hours=limit):
+        return True
+    if rules is not None and not rules.crosses_midnight:
+        return to_local(at, tz).date() > to_local(clocked_in_at, tz).date()
+    return False
 
 
 def get_timezone(name: str) -> ZoneInfo:
@@ -90,6 +220,26 @@ def local_range_bounds(
     return first, last
 
 
+def active_or_clocked(first: dt.datetime, last: dt.datetime):
+    """Employees who are active, or who clocked between *first* and *last*.
+
+    *first* and *last* are naive UTC, as :func:`local_range_bounds` gives them.
+
+    A leaver is usually made inactive on their last day, which is before the
+    payroll covering their final weeks is run. Filtering a pay sheet on
+    ``is_active`` alone drops those weeks without a word, and somebody missing
+    from a wage sheet is not paid for them. So anyone with a clocking in the
+    range stays on it, whatever the Active box says now.
+    """
+    clocked = exists().where(
+        AttendanceEvent.employee_id == Employee.id,
+        AttendanceEvent.is_voided.is_(False),
+        AttendanceEvent.occurred_at >= first,
+        AttendanceEvent.occurred_at < last,
+    )
+    return or_(Employee.is_active.is_(True), clocked)
+
+
 def week_start(day: dt.date) -> dt.date:
     """The Monday of the week containing *day*. Every week here is Monday-Sunday."""
     return day - dt.timedelta(days=day.weekday())
@@ -117,17 +267,6 @@ def is_whole_weeks(start: dt.date, end: dt.date) -> bool:
 def default_range(today: dt.date, weeks: int = 4) -> tuple[dt.date, dt.date]:
     """The last *weeks* whole Monday-Sunday weeks, ending with this week."""
     end = week_end(today)
-    return end - dt.timedelta(days=weeks * WEEK_LENGTH - 1), end
-
-
-def pay_range(today: dt.date, weeks: int = 4) -> tuple[dt.date, dt.date]:
-    """The *weeks* whole weeks up to last Sunday, leaving the current week out.
-
-    This is the four-weekly wage period: the week in progress is not paid until
-    it has finished, so a run made today covers the four completed weeks behind
-    it. Counting back from today that spans five calendar weeks.
-    """
-    end = week_start(today) - dt.timedelta(days=1)  # last Sunday
     return end - dt.timedelta(days=weeks * WEEK_LENGTH - 1), end
 
 
@@ -188,7 +327,9 @@ class Shift:
     clock_out: AttendanceEvent | None
     tz: ZoneInfo
     issue: str | None = None
-    pattern: ShiftPattern | None = None
+    #: The shift this was worked under: rules frozen at clocking time, or for
+    #: older clockings the employee's current ShiftPattern.
+    pattern: ShiftRules | ShiftPattern | None = None
 
     @property
     def start_local(self) -> dt.datetime | None:
@@ -290,14 +431,21 @@ class Shift:
         start, end = self.paid_start_local, self.paid_end_local
         if start is None or end is None:
             return None
-        seconds = (end - start).total_seconds()
+        # Measured in UTC. Subtracting two London times directly counts wall-
+        # clock time, so a night shift across the October change was paid an
+        # hour short and one across the March change an hour over.
+        seconds = (
+            end.astimezone(dt.timezone.utc) - start.astimezone(dt.timezone.utc)
+        ).total_seconds()
         # The break comes off only when the paid time is long enough to have
         # contained it - a 2.5-hour afternoon stint has no lunch to deduct.
-        if (
-            self.pattern is not None
-            and seconds > self.pattern.break_applies_after_minutes * 60
-        ):
-            seconds -= self.pattern.unpaid_break_minutes * 60
+        # Past the threshold it comes off gradually, never more than the time
+        # worked beyond it: deducting the whole break the moment the threshold
+        # was crossed meant 6h15m worked was paid less than 6h00m.
+        if self.pattern is not None:
+            threshold = self.pattern.break_applies_after_minutes * 60
+            if seconds > threshold:
+                seconds -= min(self.pattern.unpaid_break_minutes * 60, seconds - threshold)
         return round(max(0.0, seconds) / 3600.0, 2)
 
     @property
@@ -320,31 +468,58 @@ def pair_events(
 ) -> list[Shift]:
     """Pair a chronological event list into shifts.
 
-    The log is a plain alternating sequence in the normal case. The two ways it
-    breaks are handled explicitly: an IN followed by another IN (forgot to clock
-    out) and an OUT with no matching IN (forgot to clock in, or the shift started
-    before the reporting window).
+    The log is a plain alternating sequence in the normal case. The ways it
+    breaks are handled explicitly:
+
+    * an IN followed by another IN. If the second falls within the same shift
+      (a double tap, or two kiosk paths racing) it is a duplicate and the first
+      stands - pairing both used to pay the day twice. If it is a later shift,
+      the first was a forgotten clock-out and is flagged.
+    * an IN and an OUT too far apart to be one shift (see
+      :func:`clock_in_is_stale`). They are flagged separately rather than
+      paired into a 24-hour "shift" that pays a day of overtime nobody worked.
+    * an OUT with no matching IN (forgot to clock in, or the shift started
+      before the reporting window).
+
+    *pattern* is the employee's current shift, used only for clockings that do
+    not carry the rules they were made under.
     """
+    limit = max_shift_hours()
     shifts: list[Shift] = []
     open_in: AttendanceEvent | None = None
+
+    def rules(*of: AttendanceEvent | None) -> ShiftRules | None:
+        return rules_for(*of, fallback=pattern)
+
+    def forgotten(clock_in: AttendanceEvent, at: dt.datetime) -> bool:
+        return clock_in_is_stale(clock_in.occurred_at, at, tz, rules(clock_in), limit)
+
+    def same_shift(clock_in: AttendanceEvent, later_in: AttendanceEvent) -> bool:
+        if forgotten(clock_in, later_in.occurred_at):
+            return False
+        band = Shift(employee, clock_in, None, tz, pattern=rules(clock_in))._band()
+        if band is None:
+            return True  # no shift times to judge by; within the hour limit
+        return to_local(later_in.occurred_at, tz) < band[1]
+
+    def unclosed(clock_in: AttendanceEvent) -> Shift:
+        return Shift(
+            employee, clock_in, None, tz, issue="No clock-out recorded", pattern=rules(clock_in)
+        )
 
     for event in events:
         if event.is_voided:
             continue
         if event.direction == DIRECTION_IN:
             if open_in is not None:
-                shifts.append(
-                    Shift(
-                        employee,
-                        open_in,
-                        None,
-                        tz,
-                        issue="No clock-out recorded",
-                        pattern=pattern,
-                    )
-                )
+                if same_shift(open_in, event):
+                    continue  # a second clock-in during the same shift
+                shifts.append(unclosed(open_in))
             open_in = event
         elif event.direction == DIRECTION_OUT:
+            if open_in is not None and forgotten(open_in, event.occurred_at):
+                shifts.append(unclosed(open_in))
+                open_in = None
             if open_in is None:
                 shifts.append(
                     Shift(
@@ -353,11 +528,11 @@ def pair_events(
                         event,
                         tz,
                         issue="No clock-in recorded",
-                        pattern=pattern,
+                        pattern=rules(event),
                     )
                 )
             else:
-                shift = Shift(employee, open_in, event, tz, pattern=pattern)
+                shift = Shift(employee, open_in, event, tz, pattern=rules(open_in, event))
                 if shift.duration is None:
                     shift.issue = "Clock-out precedes clock-in"
                 shifts.append(shift)
@@ -365,7 +540,7 @@ def pair_events(
 
     if open_in is not None:
         shifts.append(
-            Shift(employee, open_in, None, tz, issue="Still clocked in", pattern=pattern)
+            Shift(employee, open_in, None, tz, issue="Still clocked in", pattern=rules(open_in))
         )
 
     return shifts
@@ -380,7 +555,11 @@ def build_timesheet(
     department: str | None = None,
     include_inactive: bool = False,
 ) -> list[Shift]:
-    """Build shifts for a local date range, ordered by employee then time."""
+    """Build shifts for a local date range, ordered by employee then time.
+
+    Inactive staff are left out *unless they clocked in the range*: a leaver's
+    final weeks must still reach payroll - see :func:`active_or_clocked`.
+    """
     first, last = local_range_bounds(start, end, tz)
 
     employee_stmt = (
@@ -392,7 +571,7 @@ def build_timesheet(
         employee_stmt = employee_stmt.where(Employee.id == employee_id)
     else:
         if not include_inactive:
-            employee_stmt = employee_stmt.where(Employee.is_active.is_(True))
+            employee_stmt = employee_stmt.where(active_or_clocked(first, last))
         if department:
             employee_stmt = employee_stmt.where(Employee.department == department)
     employees = db.session.scalars(employee_stmt).all()
